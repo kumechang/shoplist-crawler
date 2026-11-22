@@ -86,6 +86,7 @@ def _hit(sid, leaf="その他メンズファッション", parents=None):
 def _patch_targets(monkeypatch, *targets):
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
     monkeypatch.setattr(partition.time, "sleep", lambda s: None)
+    monkeypatch.setattr(cli.categories, "child_categories", lambda *a, **k: [(13457, "ファッション")])  # --root-id の既定は all
     monkeypatch.setattr(cli.categories, "list_targets", lambda *a, **k: list(targets))
 
 
@@ -178,3 +179,15 @@ def test_done_file_only_when_discovery_finished(tmp_path, monkeypatch):
     monkeypatch.setattr(partition.time, "monotonic", lambda: next(clock, 10**12))
     assert cli.main(args + ["--max-minutes", "1"]) == 0
     assert not done.exists()
+
+
+def test_collect_categories_root_id_all_lists_every_top_level_category(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(partition.time, "sleep", lambda s: None)
+    tree = {1: [(13457, "ファッション"), (2498, "食品")], 13457: [(2494, "レディース")], 2498: [(21, "肉")], 2494: [(11, "バッグ")], 21: [(211, "牛肉")]}
+    monkeypatch.setattr(cli.categories, "child_categories", lambda s, a, cid: tree[cid])
+    assert cli.main(["--db", str(tmp_path / "t.db"), "collect-categories", "--appid", "X", "--delay", "0", "--list-only"]) == 0
+    out = capsys.readouterr().out
+    assert "対象カテゴリ 2 件 (root=all" in out and "11\t3\tバッグ" in out and "211\t3\t牛肉" in out
+    assert cli.main(["--db", str(tmp_path / "t.db"), "collect-categories", "--appid", "X", "--delay", "0", "--root-id", "2498", "--list-only"]) == 0
+    assert "対象カテゴリ 1 件 (root=2498" in capsys.readouterr().out

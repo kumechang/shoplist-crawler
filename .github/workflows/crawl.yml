@@ -10,9 +10,9 @@ on:
         type: boolean
         default: false
       root_id:
-        description: "店舗を集めるトップ階層のジャンルカテゴリID (13457=ファッション)"
+        description: 'トップ階層のジャンルカテゴリID。"all"=すべてのトップカテゴリー(既定)、または 13457,2498 のようにカンマ区切り'
         type: string
-        default: "13457"
+        default: "all"
       collect_minutes:
         description: "新店舗の発見に使う最大時間(分)。実際は実行の残り時間の範囲内。動作確認では5など短くする"
         type: string
@@ -57,7 +57,9 @@ jobs:
       REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
       REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
       RECRAWL_DAYS: ${{ inputs.recrawl_days || '30' }}
-      ROOT_ID: ${{ inputs.root_id || '13457' }}
+      # 以前の実行が引き継いでくる 13457(ファッションだけ)は、「すべて」として扱う(移行のための措置)。
+      # ファッションだけにしたいときは、ローカルで shoplist collect-categories --root-id 13457 を使う
+      ROOT_ID: ${{ (inputs.root_id == '13457' && 'all') || inputs.root_id || 'all' }}
       # 定期実行(schedule)は連続実行する。手動実行は chain を true にしたときだけ
       CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
     steps:
@@ -92,9 +94,9 @@ jobs:
       - name: "② Fetch info of new stores"
         id: fetch
         # Ctrl-C相当(INT)で打ち切る。取得済み分は保存済みで、次回は続きから。
-        timeout-minutes: 135
+        timeout-minutes: 195
         run: |
-          timeout -s INT 7200 shoplist fetch --limit "$LIMIT" || [ $? -eq 124 ]
+          timeout -s INT 10800 shoplist fetch --limit "$LIMIT" || [ $? -eq 124 ]
 
       # ③ 既存店舗の情報更新: 取得から REFRESH_DAYS 日が経った店舗を古い順に取り直し、変更・閉店を記録する
       - name: "③ Refresh existing stores"

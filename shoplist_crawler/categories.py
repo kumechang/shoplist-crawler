@@ -89,6 +89,57 @@ def list_targets(
     return targets
 
 
+TOP_LEVEL_ID = 1  # カテゴリID取得API: category_id=1 のとき、トップ階層(ファッション・食品など)を返す
+
+
+def resolve_targets(
+    conn,
+    session: requests.Session,
+    appid: str,
+    spec: str,
+    *,
+    depth: int = 3,
+    delay: float = 2.0,
+    max_age_days: float = 30,
+    sleep=time.sleep,
+    children=None,
+    log=print,
+) -> list[Target]:
+    """検索対象のカテゴリー一覧を返す。spec は "all"(すべてのトップカテゴリー)か、カンマ区切りのカテゴリID(例 "13457,2498")。
+
+    結果はDBにキャッシュする(max_age_days日)。トップカテゴリー1つにつき、API呼び出しが10回ほど必要で、
+    全体では約10分かかるため、毎回はやり直さない。途中で失敗しても、済んだトップカテゴリーの分は残る。
+    """
+    from . import db  # 循環importを避ける
+
+    children = children or child_categories
+    if spec.strip().lower() == "all":
+        cached = db.get_targets(conn, TOP_LEVEL_ID, max_age_days)
+        if cached is None:
+            kids = children(session, appid, TOP_LEVEL_ID)
+            sleep(delay)
+            cached = [(cid, 1, name) for cid, name in kids]
+            db.save_targets(conn, TOP_LEVEL_ID, cached)
+            log(f"トップカテゴリー {len(cached)} 件を取得")
+        roots = [cid for cid, _, _ in cached]
+    else:
+        roots = [int(x) for x in spec.split(",") if x.strip()]
+    out: list[Target] = []
+    seen: set[int] = set()
+    for root in roots:
+        cached = db.get_targets(conn, root, max_age_days)
+        if cached is None:
+            found = list_targets(session, appid, root, depth=depth, delay=delay, sleep=sleep, children=children)
+            cached = [(t.category_id, t.depth, t.name) for t in found]
+            db.save_targets(conn, root, cached)
+            log(f"  root={root}: 検索対象 {len(cached)} 件を取得")
+        for cid, d, name in cached:
+            if cid not in seen:
+                seen.add(cid)
+                out.append(Target(cid, d, name))
+    return out
+
+
 def category_path(hit: dict, target_depth: int, fallback: str = "") -> str:
     """商品(hit)のカテゴリーを「2階層目/3階層目」形式にする。トップ階層(ファッション等)は省く。"""
     chain = list(hit.get("parentGenreCategories") or [])

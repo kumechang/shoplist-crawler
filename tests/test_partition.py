@@ -151,6 +151,7 @@ def test_cli_passes_visit_all_categories_before_going_deeper(tmp_path, monkeypat
 
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
     monkeypatch.setattr(partition.time, "sleep", lambda s: None)
+    monkeypatch.setattr(cli.categories, "child_categories", lambda *a, **k: [(13457, "ファッション")])
     monkeypatch.setattr(cli.categories, "list_targets", lambda *a, **k: [categories.Target(1, 3, "A"), categories.Target(2, 3, "B")])
     bands = set(partition.children(None, None))
     calls = []

@@ -47,6 +47,17 @@ CREATE TABLE IF NOT EXISTS search_queries (
     PRIMARY KEY (site, query)
 );
 
+-- カテゴリー一覧(カテゴリID取得API)の結果のキャッシュ。毎回の実行で、数百回のAPI呼び出しをやり直さないため。
+-- root_id=1 は「トップ階層のカテゴリーの一覧」(depth=1)。それ以外は、そのトップカテゴリーの配下の検索対象
+CREATE TABLE IF NOT EXISTS category_targets (
+    root_id     INTEGER NOT NULL,
+    category_id INTEGER NOT NULL,
+    depth       INTEGER NOT NULL,
+    name        TEXT NOT NULL,
+    fetched_at  TEXT NOT NULL,
+    PRIMARY KEY (root_id, category_id)
+);
+
 -- 店舗がどのカテゴリー(例: メンズファッション/その他メンズファッション)の商品検索で見つかったか
 CREATE TABLE IF NOT EXISTS seller_categories (
     seller_id TEXT NOT NULL,
@@ -118,6 +129,26 @@ def set_unit(conn: sqlite3.Connection, unit: str, state: str, total: int | None)
     conn.execute(
         "INSERT OR REPLACE INTO crawl_units(unit, state, total, done_at) VALUES (?,?,?,?)",
         (unit, state, total, _now()),
+    )
+    conn.commit()
+
+
+def get_targets(conn: sqlite3.Connection, root_id: int, max_age_days: float) -> list[tuple[int, int, str]] | None:
+    """キャッシュ済みの (カテゴリID, 階層, 名前)。無い・古い(max_age_days日より前)ときは None。"""
+    rows = conn.execute(
+        "SELECT category_id, depth, name, fetched_at FROM category_targets WHERE root_id=? ORDER BY rowid", (root_id,)
+    ).fetchall()
+    if not rows or min(r[3] for r in rows) < _cutoff(max_age_days):
+        return None
+    return [(r[0], r[1], r[2]) for r in rows]
+
+
+def save_targets(conn: sqlite3.Connection, root_id: int, targets: Iterable[tuple[int, int, str]]) -> None:
+    conn.execute("DELETE FROM category_targets WHERE root_id=?", (root_id,))
+    now = _now()
+    conn.executemany(
+        "INSERT OR REPLACE INTO category_targets(root_id, category_id, depth, name, fetched_at) VALUES (?,?,?,?,?)",
+        [(root_id, cid, depth, name, now) for cid, depth, name in targets],
     )
     conn.commit()
 

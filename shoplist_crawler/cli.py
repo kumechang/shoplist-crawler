@@ -70,10 +70,12 @@ def cmd_collect_categories(args) -> int:
         os.remove(args.done_file)  # 今回の実行で最後まで終わったときだけ、あとで作り直す
 
     try:
-        targets = categories.list_targets(session, appid, args.root_id, depth=args.depth, delay=args.delay)
+        targets = categories.resolve_targets(
+            conn, session, appid, args.root_id, depth=args.depth, delay=args.delay, log=lambda m: print(m, flush=True)
+        )
     except api.ApiError as e:
         print(f"カテゴリ一覧の取得に失敗: {e}", file=sys.stderr)
-        return 1
+        return 3 if e.status == 429 else 1
     print(f"対象カテゴリ {len(targets)} 件 (root={args.root_id}, {args.depth}階層目まで)", flush=True)
     if args.list_only:
         for t in targets:
@@ -356,7 +358,8 @@ def build_parser() -> argparse.ArgumentParser:
     c.set_defaults(func=cmd_collect)
 
     cc = sub.add_parser("collect-categories", help="カテゴリーごとに商品検索して、店舗IDとカテゴリーを集める")
-    cc.add_argument("--root-id", type=int, default=13457, help="トップ階層のジャンルカテゴリID (default: 13457=ファッション)")
+    cc.add_argument("--root-id", default="all",
+                    help='トップ階層のジャンルカテゴリID。"all"=すべてのトップカテゴリー、または13457,2498 のようにカンマ区切り (default: all)')
     cc.add_argument("--depth", type=int, default=3, help="何階層目のカテゴリーまで分けて検索するか (default: 3)")
     cc.add_argument("--appid", help="Yahoo!のClient ID (または環境変数 YAHOO_APP_ID)")
     cc.add_argument("--sort", default="-score", choices=api.SORTS)
