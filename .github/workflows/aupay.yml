@@ -34,10 +34,15 @@ on:
         description: "終わってからこの日数が経った検索語は、検索し直して新店舗を見つける"
         type: string
         default: "30"
+      force_s3_upload:
+        description: "取得が終わっていなくても、いまのCSVをS3にアップロードする(動作確認用)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
   actions: write # 前回のArtifactのダウンロードと、次の実行の起動(連続実行)のため
+  id-token: write # AWS(S3)へのOIDC接続のため
 
 concurrency:
   group: aupay
@@ -135,6 +140,49 @@ jobs:
           name: aupay-data
           path: out/
           retention-days: 90
+
+      # 取得が終わったら(未取得0 かつ 発見が完了)、CSVをS3にアップロードする。
+      # リポジトリ変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET(任意: S3_PREFIX)が未設定なら、何もしない。
+      # 認証はOIDC(長期のアクセスキーは使わない)。CSVには個人情報が含まれるので、バケットは非公開にすること。
+      - name: Check whether to upload the CSV to S3
+        id: s3
+        if: always() && hashFiles('aupay.csv') != ''
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION_VAR: ${{ vars.AWS_REGION }}
+          FORCE: ${{ inputs.force_s3_upload }}
+        run: |
+          ready=false
+          if [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ]; then
+            pending=$(shoplist --db aupay.db pending-count)
+            if [ "$FORCE" = "true" ] || { [ -f discover.done ] && [ "$pending" -eq 0 ]; }; then ready=true; fi
+          else
+            echo "S3の設定(変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET)が未設定なので、アップロードしません"
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        if: steps.s3.outputs.ready == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload CSV to S3
+        if: steps.s3.outputs.ready == 'true'
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          day=$(date -u +%Y%m%d)
+          for name in "aupay_${day}.csv" "aupay_latest.csv"; do
+            aws s3 cp aupay.csv "s3://${S3_BUCKET}/${prefix}/aupay/${name}" \
+              --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+          done
+          msg="S3にアップロードしました: ${prefix}/aupay/aupay_${day}.csv と aupay_latest.csv ($(wc -l < aupay.csv) 行)"
+          echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
 
       # 連続実行: やることが残っていれば、次の実行をここで起動する(アップロードのあと)。
       # 止めたいとき: Actions で aupay を Disable workflow にする / リポジトリ変数 AUPAY_CHAIN を false にする

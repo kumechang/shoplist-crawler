@@ -183,6 +183,29 @@ shoplist --db aupay.db export --site aupay --out aupay.csv    # Yahoo と同じ1
   最初の起動は、Actions で `aupay` を、`chain` にチェックを入れて実行します。止めたいときは、`aupay` を Disable workflow にするか、リポジトリ変数 `AUPAY_CHAIN` を `false` にします。
   結果は暗号化して、Artifact `aupay-data` に保存します(同じ `DB_PASSPHRASE`)。
 
+## S3へのアップロード(取得が終わったモールのCSV)
+
+取得が終わったモールは、CSV(Yahoo と同じ11列)を、S3にアップロードできます。認証は **GitHub Actions の OIDC**(長期のアクセスキーは使いません)。
+いまは au PAY(`aupay.yml`)に入れてあります。リポジトリ変数が未設定なら、何もしません。
+
+**設定(Settings → Secrets and variables → Actions → Variables)**
+
+| 変数 | 内容 | 例 |
+|---|---|---|
+| `AWS_ROLE_ARN` | OIDCで引き受けるIAMロールのARN | `arn:aws:iam::123456789012:role/…` |
+| `AWS_REGION` | バケットのリージョン | `ap-northeast-1` |
+| `S3_BUCKET` | バケット名 | |
+| `S3_PREFIX` | (任意)保存先のフォルダ。既定 `shops` | `shops` |
+
+**アップロードされるもの**: `s3://<S3_BUCKET>/<S3_PREFIX>/aupay/aupay_YYYYMMDD.csv`(日付つき。履歴として残る)と、`aupay_latest.csv`(いつも最新)。サーバー側の暗号化(SSE-S3)つき。
+**タイミング**: 「未取得が0」かつ「発見が完了」したとき(週次の更新実行のたびに、更新されたCSVを上書きアップロード)。動作確認では、`aupay` を手動実行して、`force_s3_upload` にチェックを入れると、完了前でもアップロードします。
+
+**IAMロール側の条件**
+- 信頼ポリシー: OIDCプロバイダー `token.actions.githubusercontent.com`、`aud` は `sts.amazonaws.com`、`sub` は
+  `repo:kumechang/shoplist-crawler:ref:refs/heads/claude/optimistic-dirac-dvgjul`(このリポジトリのデフォルトブランチ)。
+- 権限: 保存先(`<S3_PREFIX>/*`)への `s3:PutObject`。
+- CSVには、代表者名・電話・メールなどの個人情報が含まれます。バケットは**非公開**(パブリックアクセスをすべてブロック)にしてください。
+
 ## マナー・注意
 
 - `fetch` はデフォルトで約2〜3秒間隔でアクセスします。`--delay` を短くしすぎないでください。429/5xxは自動で間隔を空けて再試行します。
