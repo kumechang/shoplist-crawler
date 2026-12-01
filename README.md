@@ -185,7 +185,7 @@ shoplist --db aupay.db export --site aupay --out aupay.csv    # Yahoo と同じ1
 
 ## S3へのアップロード(取得が終わったモールのCSV)
 
-取得が終わったモールは、CSV(Yahoo と同じ11列)を、S3にアップロードできます。認証は **GitHub Actions の OIDC**(長期のアクセスキーは使いません)。
+取得が終わったモールは、CSV(Yahoo と同じ11列)を、S3にアップロードできます。(接続のしかたの詳細は [docs/s3-upload.md](docs/s3-upload.md))認証は **GitHub Actions の OIDC**(長期のアクセスキーは使いません)。
 いまは au PAY(`aupay.yml`)に入れてあります。リポジトリ変数が未設定なら、何もしません。
 
 **設定(Settings → Secrets and variables → Actions → Variables)**
