@@ -198,7 +198,8 @@ shoplist --db aupay.db export --site aupay --out aupay.csv    # Yahoo と同じ1
 | `S3_PREFIX` | (任意)保存先のフォルダ。既定 `shops` | `shops` |
 
 **アップロードされるもの**: `s3://<S3_BUCKET>/<S3_PREFIX>/aupay/aupay_YYYYMMDD.csv`(日付つき。履歴として残る)と、`aupay_latest.csv`(いつも最新)。サーバー側の暗号化(SSE-S3)つき。
-**タイミング**: 「未取得が0」かつ「発見が完了」したとき(週次の更新実行のたびに、更新されたCSVを上書きアップロード)。動作確認では、`aupay` を手動実行して、`force_s3_upload` にチェックを入れると、完了前でもアップロードします。
+**ANA Mall**: 同じ変数・同じロールで、`<S3_PREFIX>/anamall/anamall_YYYYMMDD.csv` と `anamall_latest.csv` に上がります(「未取得が0」のとき。毎週土曜の実行のたびに上書き)。
+**タイミング(au PAY)**: 「未取得が0」かつ「発見が完了」したとき(週次の更新実行のたびに、更新されたCSVを上書きアップロード)。動作確認では、`aupay` を手動実行して、`force_s3_upload` にチェックを入れると、完了前でもアップロードします。
 
 **IAMロール側の条件**
 - 信頼ポリシー: OIDCプロバイダー `token.actions.githubusercontent.com`、`aud` は `sts.amazonaws.com`、`sub` は
