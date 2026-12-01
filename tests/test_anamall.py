@@ -208,3 +208,37 @@ def test_diagnose_guide_never_prints_values():
     for secret in ("テスト商店", "山田", "ヒミツ", "千代田", "1234"):
         assert secret not in out
     assert "[代表者] コロン" in out and "[販売業者] 空白" in out and "[運営会社]" in out
+
+
+def _page(*paras):
+    return "<html><body><h2>会社概要</h2><nav>メニュー</nav>" + "".join(f"<p>{x}</p>" for x in paras) + "</body></html>"
+
+
+def test_parse_guide_label_alone_then_value_on_next_line():
+    html = _page("会社概要", "販売事業者名", "株式会社サンプル商事", "ショップ名", "サンプル堂", "所在地", "〒100-0001 東京都千代田区千代田1-1",
+                 "代表者", "山田 太郎", "電話番号", "03-1111-2222", "お問い合わせ先", "TEL: 03-3333-4444", "E-mail: info@example.com")
+    s = anamall.parse_guide(html)
+    assert s["businessKind"] == "株式会社サンプル商事" and s["name"] == "サンプル堂"
+    assert s["companyPost"] == "100-0001" and s["companyAddress"].startswith("東京都")
+    assert s["companyPerson"] == "山田 太郎"
+    assert s["contactTel"] == "03-3333-4444" and s["contactMail"] == "info@example.com"
+
+
+def test_parse_guide_label_and_value_separated_by_space():
+    html = _page("会社概要", "販売業者 株式会社サンプル商事", "代表者 山田 太郎", "所在地 〒100-0001 東京都千代田区千代田1-1", "電話番号 03-1111-2222")
+    s = anamall.parse_guide(html)
+    assert s["businessKind"] == "株式会社サンプル商事" and s["companyPerson"] == "山田 太郎"
+    assert s["companyPost"] == "100-0001" and s["contactTel"] == "03-1111-2222"
+
+
+def test_parse_guide_company_name_without_label_before_colon_items():
+    html = _page("会社概要", "酒類の販売について", "会社概要", "株式会社サンプル商事", "〒100-0001 東京都千代田区千代田1-1",
+                 "TEL: 03-1111-2222", "代表者: 山田 太郎", "店舗運営責任者: 鈴木 花子")
+    s = anamall.parse_guide(html)
+    assert s["businessKind"] == "株式会社サンプル商事"
+    assert s["companyPost"] == "100-0001" and s["contactTel"] == "03-1111-2222"
+    assert s["companyPerson"] == "山田 太郎" and s["contactPerson"] == "鈴木 花子"
+
+
+def test_parse_guide_prose_only_is_still_unreadable():
+    assert anamall.parse_guide(_page("会社概要", "1.運営会社", "当店は株式会社サンプル商事が運営しています。")) is None

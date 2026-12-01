@@ -106,7 +106,7 @@ def parse_guide(html: str) -> dict | None:
             start = i
             break
     if start is None:
-        return None
+        return _parse_relaxed(lines)
     seller: dict = {}
     i, end = start, min(len(lines), start + _COMPANY_LINES)
     while i < end:  # 1) 会社概要の周辺: 事業者名・ショップ名・所在地・代表者・責任者・(会社の)電話
@@ -124,7 +124,28 @@ def parse_guide(html: str) -> dict | None:
             i += used
         else:
             i += 1
-    # 2) 「お問い合わせ先」の見出し(その言葉だけの行)の直後: 電話・FAX・メール。本文中の言及や、規約の中の記述は見ない
+    _fill_contact(lines, start, seller)
+    if "businessKind" not in seller and "name" not in seller:
+        return _parse_relaxed(lines)
+    return _finish(seller)
+
+
+def _finish(seller: dict) -> dict:
+    addr = seller.pop("_address", "")
+    pm = _POST.match(addr)
+    if pm:
+        seller["companyPost"], seller["companyAddress"] = pm.group(1), pm.group(2).strip()
+    elif addr:
+        seller["companyAddress"] = addr
+    # お問い合わせ先の電話は、無ければ会社の電話で代用する
+    if "contactTel" not in seller and "companyTel" in seller:
+        seller["contactTel"] = seller["companyTel"]
+    seller.pop("companyTel", None)
+    return seller
+
+
+def _fill_contact(lines: list[str], start: int, seller: dict) -> None:
+    """2) 「お問い合わせ先」の見出し(その言葉だけの行)の直後: 電話・FAX・メール。本文中の言及や、規約の中の記述は見ない"""
     head = next((j for j in range(start + 1, len(lines)) if lines[j].strip().lstrip(_BULLETS) in _CONTACT_HEADS), None)
     if head is not None:
         j, stop = head + 1, min(len(lines), head + 1 + _CONTACT_LINES)
@@ -148,19 +169,86 @@ def parse_guide(html: str) -> dict | None:
                 j += used
             else:
                 j += 1
+
+
+# 別の書式(「会社概要」の見出しの下に並ぶ):
+#   ・項目名だけの行 + 次の行に値   例) 「所在地」 / (次の行)住所
+#   ・項目名 + 空白 + 値           例) 「販売業者 ○○」
+#   ・会社名だけの行(項目名なし) + 「TEL:」「代表者:」などのコロン形式
+_RELAXED_EXTRA = {"businessKind": ("会社名", "運営会社", "店舗運営会社"), "name": ("販売店屋号", "屋号", "店名"), "contactPerson": ("責任者",)}
+_RELAXED_LABELS = {lab: key for key, labs in {**{k: tuple(v) for k, v in _SYNONYMS.items()}, **_RELAXED_EXTRA}.items() for lab in labs}
+_RELAXED_LABELS.update(_LABEL_TO_KEY)
+_LABELS_BY_LEN = sorted(_RELAXED_LABELS, key=len, reverse=True)
+_COMPANY_WORDS = re.compile(r"株式会社|有限会社|合同会社|合資会社|\(株\)|（株）|㈱|Inc|Co\.|LTD", re.I)
+_RELAXED_LINES = 30
+
+
+def _relaxed_label(lines: list[str], i: int) -> tuple[str, str, int] | None:
+    """lines[i] を (キー, 値, 使った行数) にする。コロン・【 】・空白区切り・項目名だけの行(値は次の行)に対応。"""
+    lv = _label_value(lines, i)
+    if lv and lv[0] in _RELAXED_LABELS:
+        label, value, used = lv
+        if value or used == 1:
+            return _RELAXED_LABELS[label], value, used
+    ln = lines[i].strip().lstrip(_BULLETS)
+    for lab in _LABELS_BY_LEN:
+        if not ln.startswith(lab):
+            continue
+        rest = ln[len(lab):]
+        if not rest.strip():  # 項目名だけの行 → 値は次の行(次の行も項目名のときは値なし)
+            nxt = lines[i + 1].strip().lstrip(_BULLETS) if i + 1 < len(lines) else ""
+            if nxt and not any(nxt == x or nxt.startswith(x + " ") or nxt.startswith(x + "\u3000") for x in _RELAXED_LABELS):
+                return _RELAXED_LABELS[lab], nxt, 2
+            return None
+        if rest[0] in (" ", "\u3000"):
+            return _RELAXED_LABELS[lab], rest.strip(), 1
+    return None
+
+
+def _parse_relaxed(lines: list[str]) -> dict | None:
+    heads = [i for i, ln in enumerate(lines) if ln.strip() == "会社概要"]
+    if not heads:
+        return None
+    start = heads[-1]  # 見出しは、ナビゲーションとページ本文の2か所に出る。本文のほう
+    end = min(len(lines), start + 1 + _RELAXED_LINES)
+    seller: dict = {}
+    first_label, unlabeled = None, []
+    i = start + 1
+    while i < end:
+        if lines[i].strip().lstrip(_BULLETS) in _CONTACT_HEADS:
+            break
+        hit = _relaxed_label(lines, i)
+        if hit:
+            key, value, used = hit
+            if first_label is None:
+                first_label = i
+            if value:
+                if key == "_tel":
+                    pm = _PHONE.search(value)
+                    if pm:
+                        seller.setdefault("companyTel", pm.group(0))
+                elif key not in ("_fax", "_mail"):
+                    seller.setdefault(key, value)
+            i += used
+        else:
+            if first_label is None and lines[i].strip():
+                unlabeled.append(lines[i].strip())
+            i += 1
+    if "businessKind" not in seller:
+        # 項目名のない会社名の行: 最初の項目名より前の行から、会社名らしいものを選ぶ(郵便番号つきの行は住所)
+        cands = [x for x in unlabeled if not x.lstrip(_BULLETS).startswith("〒")]
+        pick = next((x for x in cands if _COMPANY_WORDS.search(x)), None) or (cands[-1] if cands else None)
+        if pick and first_label is not None:
+            seller["businessKind"] = pick
+        if "_address" not in seller:
+            addr = next((x for x in unlabeled if x.lstrip(_BULLETS).startswith("〒")), None)
+            if addr:
+                seller["_address"] = addr.lstrip(_BULLETS)
     if "businessKind" not in seller and "name" not in seller:
         return None
-    addr = seller.pop("_address", "")
-    pm = _POST.match(addr)
-    if pm:
-        seller["companyPost"], seller["companyAddress"] = pm.group(1), pm.group(2).strip()
-    elif addr:
-        seller["companyAddress"] = addr
-    # お問い合わせ先の電話は、無ければ会社の電話で代用する
-    if "contactTel" not in seller and "companyTel" in seller:
-        seller["contactTel"] = seller["companyTel"]
-    seller.pop("companyTel", None)
-    return seller
+    _fill_contact(lines, start, seller)
+    return _finish(seller)
+
 
 
 def fetch_guide(session: requests.Session, code: str) -> FetchResult:

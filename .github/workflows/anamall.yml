@@ -62,11 +62,11 @@ jobs:
       - name: Discover shops (shop list page, 1 request)
         run: shoplist --db anamall.db anamall-discover
 
-      # 未取得の店舗を取得(10秒おき)。INTで打ち切っても、取得済み分は保存済みで、次回は続きから
+      # 未取得の店舗と、前回エラーだった店舗を取得(10秒おき)。INTで打ち切っても、取得済み分は保存済みで、次回は続きから
       - name: Fetch info of new shops
         timeout-minutes: 110
         run: |
-          timeout -s INT 6000 shoplist --db anamall.db fetch --site anamall || [ $? -eq 124 ]
+          timeout -s INT 6000 shoplist --db anamall.db fetch --site anamall --retry-errors || [ $? -eq 124 ]
 
       # 取得から REFRESH_DAYS 日が経った店舗を取り直して、変更・閉店(店舗ガイドが404)を記録する
       - name: Refresh existing shops
