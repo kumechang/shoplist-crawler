@@ -162,6 +162,26 @@ jobs:
           fi
           echo "ready=$ready" >> "$GITHUB_OUTPUT"
 
+      - name: Show the OIDC token claims (sub/aud only)
+        if: steps.s3.outputs.ready == 'true'
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+        run: |
+          # 信頼ポリシーと突き合わせるための診断。トークン本体は表示しない
+          python3 - <<'PY'
+          import base64, json, os, re, urllib.request
+          req = urllib.request.Request(
+              os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=sts.amazonaws.com",
+              headers={"Authorization": "bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+          tok = json.load(urllib.request.urlopen(req))["value"]
+          body = tok.split(".")[1]
+          claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+          for k in ("iss", "aud", "sub"):
+              print(k, "=", claims.get(k))
+          arn = os.environ.get("AWS_ROLE_ARN", "")
+          print("role ARN の形式が正しい:", bool(re.fullmatch(r"arn:aws:iam::\d{12}:role/[\w+=,.@/-]+", arn)))
+          PY
+
       - name: Configure AWS credentials (OIDC)
         if: steps.s3.outputs.ready == 'true'
         uses: aws-actions/configure-aws-credentials@v4
