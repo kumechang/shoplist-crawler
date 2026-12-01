@@ -202,7 +202,9 @@ shoplist --db aupay.db export --site aupay --out aupay.csv    # Yahoo と同じ1
 
 **IAMロール側の条件**
 - 信頼ポリシー: OIDCプロバイダー `token.actions.githubusercontent.com`、`aud` は `sts.amazonaws.com`、`sub` は
-  `repo:kumechang/shoplist-crawler:ref:refs/heads/claude/optimistic-dirac-dvgjul`(このリポジトリのデフォルトブランチ)。
+  `repo:kumechang@<オーナーID>/shoplist-crawler@<リポジトリID>:ref:refs/heads/<ブランチ名>`
+  (このリポジトリのトークンは、オーナーIDとリポジトリIDつきの形式で発行されます。普通の `repo:kumechang/shoplist-crawler:…` では一致せず、
+  `Not authorized to perform sts:AssumeRoleWithWebIdentity` になります)。
 - 権限: 保存先(`<S3_PREFIX>/*`)への `s3:PutObject`。
 - CSVには、代表者名・電話・メールなどの個人情報が含まれます。バケットは**非公開**(パブリックアクセスをすべてブロック)にしてください。
 
