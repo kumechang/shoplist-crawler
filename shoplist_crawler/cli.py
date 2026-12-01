@@ -3,8 +3,11 @@ from __future__ import annotations
 import argparse
 import os
 import random
+import re
 import sys
 import time
+
+import requests
 
 from . import anamall, api, aupay, categories, db, info, partition, probe
 from .http import new_session
@@ -336,6 +339,29 @@ def cmd_probe(args) -> int:
     return 0
 
 
+def cmd_anamall_diagnose(args) -> int:
+    """読み取れなかった ANA Mall の店舗ガイドの書式を調べる(診断用。値は出さず、項目名と長さだけ)。"""
+    codes = [c for c in re.split(r"[\s,]+", args.codes) if c]
+    if not codes:
+        print("エラー: 店舗コードがありません", file=sys.stderr)
+        return 2
+    session = new_session()
+    for n, code in enumerate(codes, 1):
+        if n > 1:
+            time.sleep(args.delay * (1 + random.random() * 0.5))
+        try:
+            resp = anamall.get_with_retry(session, anamall.GUIDE_URL.format(code=code))
+        except requests.RequestException as e:
+            print(f"[{n}/{len(codes)}] {code}: 接続できない({type(e).__name__})")
+            continue
+        print(f"[{n}/{len(codes)}] {code}: HTTP {resp.status_code}")
+        if resp.status_code != 200:
+            continue
+        print(f"  解析結果: {'読み取れた' if anamall.parse_guide(resp.text) else '読み取れない'}")
+        print("\n".join(anamall.diagnose_guide(resp.text)))
+    return 0
+
+
 def cmd_status(args) -> int:
     conn = db.connect(args.db)
     print(db.counts(conn))
@@ -382,6 +408,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     ad = sub.add_parser("anamall-discover", help="ANA Mall のショップ一覧から店舗コードを集める(1リクエスト)")
     ad.set_defaults(func=cmd_anamall_discover)
+
+    adg = sub.add_parser("anamall-diagnose", help="読み取れなかった ANA Mall の店舗ガイドの書式を調べる(診断用。値は出さない)")
+    adg.add_argument("--codes", required=True, help="店舗コード(空白かカンマ区切り)")
+    adg.add_argument("--delay", type=float, default=anamall.DEFAULT_DELAY, help="リクエスト間隔(秒)")
+    adg.set_defaults(func=cmd_anamall_diagnose)
 
     a = sub.add_parser("add-ids", help="店舗IDを手動で追加する")
     a.add_argument("ids", nargs="*")

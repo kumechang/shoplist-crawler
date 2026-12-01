@@ -208,3 +208,35 @@ def to_sample_row(code: str, seller: dict) -> dict:
     })
     del row["カテゴリー"]
     return row
+
+
+_DIAG_WORDS = ("事業者", "業者", "販売", "運営", "会社", "所在地", "住所", "代表", "責任者", "特定商取引", "TEL", "電話", "メール", "お問い合わせ", "お問合せ")
+
+
+def diagnose_guide(html: str) -> list[str]:
+    """読み取れない店舗ガイドの「書式」だけを説明する行を返す(診断用)。
+    値(会社名・住所・氏名・電話・メール)は出さない。出すのは項目名と、行の長さだけ。"""
+    lines = _text(html).split("\n")
+    out = [f"  ページ: {len(html)}バイト / テキスト{len(lines)}行"]
+    shown = 0
+    for i, raw in enumerate(lines):
+        ln = raw.strip().lstrip(_BULLETS)
+        word = next((w for w in _DIAG_WORDS if w in ln), None)
+        if not word:
+            continue
+        m = re.search(r"[:：】]", ln)
+        if m and m.start() <= 24:
+            label, rest = ln[: m.start() + 1], len(ln) - m.start() - 1
+            desc = f"項目名「{label}」 + 値{rest}文字" if rest else f"項目名「{label}」のみ(値は次の行か、無し)"
+        elif len(ln) <= 16:
+            desc = f"短い行「{ln}」"
+        else:
+            desc = f"区切りなしの文章({len(ln)}文字。「{word}」を含む)"
+        out.append(f"  L{i}: {desc}")
+        shown += 1
+        if shown >= 25:
+            out.append("  …(以降省略)")
+            break
+    if shown == 0:
+        out.append("  会社情報に関係しそうな語が、ページのテキストに無い")
+    return out

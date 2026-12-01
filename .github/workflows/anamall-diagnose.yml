@@ -1,0 +1,30 @@
+name: anamall-diagnose
+
+# 読み取れなかった ANA Mall の店舗ガイドの書式を調べる(手動実行のみ・診断用)。
+# 各店舗に1回だけアクセスし(10秒おき)、項目名と行の長さだけを出力する。値(会社名・住所・氏名・電話・メール)は出さない。
+on:
+  workflow_dispatch:
+    inputs:
+      codes:
+        description: "店舗コード(空白かカンマ区切り)"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Diagnose
+        run: shoplist anamall-diagnose --codes "$CODES"
+        env:
+          CODES: ${{ inputs.codes }}
