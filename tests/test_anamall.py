@@ -199,3 +199,12 @@ def test_layout_errors_do_not_abort_the_run_but_network_errors_do(tmp_path, monk
     monkeypatch.setattr(cli.anamall, "fetch_guide", lambda s, sid: (calls.append(sid), FetchResult("error", error="HTTP 503"))[1])
     assert cli.main(["--db", dbp, "fetch", "--site", "anamall", "--delay", "0"]) == 1
     assert len(calls) == cli.MAX_CONSECUTIVE_ERRORS  # 通信エラーが続くときは、従来どおり止まる
+
+
+def test_diagnose_guide_never_prints_values():
+    html = ("<p>会社概要</p><p>会社概要</p><p>株式会社テスト商店</p><p>代表者: 山田 太郎</p>"
+            "<p>販売業者 株式会社ヒミツ</p><p>運営会社</p><p>東京都千代田区1-1</p><p>TEL: 03-1234-5678</p>")
+    out = "\n".join(anamall.diagnose_guide(html))
+    for secret in ("テスト商店", "山田", "ヒミツ", "千代田", "1234"):
+        assert secret not in out
+    assert "[代表者] コロン" in out and "[販売業者] 空白" in out and "[運営会社]" in out

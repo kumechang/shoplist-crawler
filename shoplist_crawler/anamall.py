@@ -210,33 +210,33 @@ def to_sample_row(code: str, seller: dict) -> dict:
     return row
 
 
-_DIAG_WORDS = ("事業者", "業者", "販売", "運営", "会社", "所在地", "住所", "代表", "責任者", "特定商取引", "TEL", "電話", "メール", "お問い合わせ", "お問合せ")
+_DIAG_LABELS = tuple(sorted(
+    {lab for labs in _SYNONYMS.values() for lab in labs} | {"会社概要", "運営会社", "会社名", "販売店屋号", "お問い合わせ先", "責任者"},
+    key=len, reverse=True))
+
+
+def _shape(line: str) -> str:
+    """1行を「形」だけで表す。既知の項目名はそのまま、それ以外(会社名・氏名・住所・電話・メールなどの値)は文字数だけにする。"""
+    ln = line.strip().lstrip(_BULLETS)
+    for lab in _DIAG_LABELS:
+        m = re.match(rf"^【?{re.escape(lab)}】?\s*([:：]?)\s*(.*)$", ln)
+        if m:
+            sep = "コロン" if m.group(1) else ("空白" if ln[len(lab):len(lab) + 1] in (" ", "\u3000") else "")
+            rest = len(m.group(2))
+            return f"[{lab}]" + (f" {sep}+値{rest}文字" if rest else " (値なし→次の行?)")
+    return f"<{len(ln)}文字>"
 
 
 def diagnose_guide(html: str) -> list[str]:
     """読み取れない店舗ガイドの「書式」だけを説明する行を返す(診断用)。
-    値(会社名・住所・氏名・電話・メール)は出さない。出すのは項目名と、行の長さだけ。"""
-    lines = _text(html).split("\n")
-    out = [f"  ページ: {len(html)}バイト / テキスト{len(lines)}行"]
-    shown = 0
-    for i, raw in enumerate(lines):
-        ln = raw.strip().lstrip(_BULLETS)
-        word = next((w for w in _DIAG_WORDS if w in ln), None)
-        if not word:
-            continue
-        m = re.search(r"[:：】]", ln)
-        if m and m.start() <= 24:
-            label, rest = ln[: m.start() + 1], len(ln) - m.start() - 1
-            desc = f"項目名「{label}」 + 値{rest}文字" if rest else f"項目名「{label}」のみ(値は次の行か、無し)"
-        elif len(ln) <= 16:
-            desc = f"短い行「{ln}」"
-        else:
-            desc = f"区切りなしの文章({len(ln)}文字。「{word}」を含む)"
-        out.append(f"  L{i}: {desc}")
-        shown += 1
-        if shown >= 25:
-            out.append("  …(以降省略)")
-            break
-    if shown == 0:
-        out.append("  会社情報に関係しそうな語が、ページのテキストに無い")
+    値(会社名・住所・氏名・電話・メール)は出さない。出すのは既知の項目名と、行の文字数だけ。"""
+    lines = [x for x in _text(html).split("\n") if x.strip()]
+    heads = [i for i, x in enumerate(lines) if x.strip() == "会社概要"]
+    out = [f"  テキスト{len(lines)}行 / 「会社概要」の行: {len(heads)}か所"]
+    if not heads:
+        out.append("  「会社概要」の見出しが無い")
+        return out
+    start = heads[-1] if len(heads) > 1 else heads[0]
+    for i in range(start, min(len(lines), start + 22)):
+        out.append(f"  +{i - start}: {_shape(lines[i])}")
     return out
