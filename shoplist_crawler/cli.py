@@ -8,6 +8,7 @@ import sys
 import time
 
 import requests
+from urllib.parse import urlsplit
 
 from . import anamall, api, aupay, base, categories, colorme, db, info, partition, probe
 from .http import new_session
@@ -345,6 +346,30 @@ def _cc_discover(args, pattern: str, host_fn) -> int:
     return 0
 
 
+def cmd_cc_pages(args) -> int:
+    """Common Crawl の最新のクロールで、各パターン(例: *.thebase.in)に合うURLが、索引に何ページあるかを調べる(各1リクエスト)。"""
+    session = new_session()
+    try:
+        crawl_id, cdx_api = colorme.list_crawls(session)[0]
+    except (colorme.IndexError_, IndexError) as e:
+        print(f"エラー: クロールの一覧を取得できません: {e}", file=sys.stderr)
+        return 1
+    print(f"クロール: {crawl_id}")
+    for pat in [p for p in re.split(r"[\s,]+", args.patterns) if p]:
+        time.sleep(args.delay)
+        try:
+            pages = colorme.num_pages(session, cdx_api, pat)
+            hosts = set()
+            if pages:  # 1ページだけ見て、ホスト名の例を出す(ホスト名は、公開されている店舗のURLの一部)
+                hosts = {urlsplit(u).hostname or "" for u in colorme.fetch_page(session, cdx_api, 0, pat)}
+        except colorme.IndexError_ as e:
+            print(f"{pat}: エラー {e}")
+            continue
+        sample = sorted(h for h in hosts if h)[:3]
+        print(f"{pat}: {pages}ページ(1ページ目のホスト数 {len(hosts)} / 例 {', '.join(sample)})")
+    return 0
+
+
 def cmd_colorme_diagnose(args) -> int:
     """カラーミーショップの店舗情報ページの書式を、数店だけ調べる(診断用。値は出さず、項目名だけ)。"""
     conn = db.connect(args.db)
@@ -593,6 +618,11 @@ def build_parser() -> argparse.ArgumentParser:
     bd.add_argument("--max-minutes", type=float, default=0, help="この時間(分)で中断する。進捗は保存され、再実行で続きから (0=無制限)")
     bd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル")
     bd.set_defaults(func=cmd_base_discover)
+
+    ccp = sub.add_parser("cc-pages", help="Common Crawl の最新クロールで、各パターンに合うURLが索引に何ページあるかを調べる")
+    ccp.add_argument("--patterns", required=True, help="パターン(空白かカンマ区切り。例: '*.thebase.in *.base.shop')")
+    ccp.add_argument("--delay", type=float, default=colorme.DEFAULT_DELAY)
+    ccp.set_defaults(func=cmd_cc_pages)
 
     cdg = sub.add_parser("colorme-diagnose", help="カラーミーショップの店舗情報ページの書式を、数店だけ調べる(診断用。項目名だけ表示)")
     cdg.add_argument("--limit", type=int, default=10, help="調べる店舗数 (default: 10)")
