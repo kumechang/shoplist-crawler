@@ -1,0 +1,166 @@
+name: base
+
+# BASE(<名前>.thebase.in)の店舗一覧を集める。ほかのモールとは別のDB・別のArtifact。
+# 集め方は colorme と同じ: Common Crawl(公開のWebクロールデータ)の索引に、`*.thebase.in` のURLを問い合わせ、ホスト名だけを取り出す。
+# BASE自体には、アクセスしない(索引は共有の無料サービスなので、2秒おきにゆっくり問い合わせる)。
+# 見つかるのは、Common Crawl が巡回したことのある店舗だけ(独自ドメインの店舗は含まれない)。
+# 店舗情報の取得(特定商取引法のページ)は、ページの書式を確かめてから、このワークフローに足す。
+on:
+  schedule:
+    - cron: "41 20 6 * *" # 毎月6日 20:41 UTC
+  workflow_dispatch:
+    inputs:
+      crawls:
+        description: "新しい順に、何件のクロール(1件=約1か月ぶん)を見るか。初回は多め(例: 24)、毎月の更新は 3 程度で足りる"
+        type: string
+        default: "6"
+      collect_minutes:
+        description: "ホスト一覧づくりに使う最大時間(分)。途中で終わっても、進捗は保存され、次の実行で続きから"
+        type: string
+        default: "300"
+      chain:
+        description: "やることが残っていれば、終わったあとに次の実行を自動で起動し続ける"
+        type: boolean
+        default: false
+      force_s3_upload:
+        description: "集め終わっていなくても、いまのホスト一覧をS3にアップロードする(動作確認用)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write # 前回のArtifactのダウンロードと、次の実行の起動(連続実行)のため
+  id-token: write # AWS(S3)へのOIDC接続のため
+
+concurrency:
+  group: base
+  cancel-in-progress: false
+
+jobs:
+  base:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      CRAWLS: ${{ inputs.crawls || '6' }}
+      COLLECT_MINUTES: ${{ inputs.collect_minutes || '300' }}
+      CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
+      # restore_db.sh に渡す(他のサイトとは別のArtifact・ファイル名)
+      WORKFLOW_FILE: base.yml
+      ARTIFACT_NAME: base-data
+      ENC_FILE: base.db.enc
+      DB_FILE: base.db
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install .
+
+      - name: Check secrets
+        run: |
+          if [ -z "$DB_PASSPHRASE" ]; then
+            echo "::error::Secret DB_PASSPHRASE が未設定です(進捗DBを暗号化して保存するために必須)"
+            exit 1
+          fi
+
+      - name: Restore DB from previous run
+        run: scripts/restore_db.sh
+
+      - name: Discover shop hosts (Common Crawl index)
+        id: discover
+        # 503などで止められたときは失敗になるが、集めた分は保存されている(次の実行は起動しない)
+        continue-on-error: true
+        timeout-minutes: 340
+        run: |
+          shoplist --db base.db base-discover --crawls "$CRAWLS" --max-minutes "$COLLECT_MINUTES" --done-file discover.done
+
+      - name: Export, encrypt
+        if: always() && hashFiles('base.db') != ''
+        run: |
+          mkdir -p out hosts
+          shoplist --db base.db hosts --out hosts/base_hosts.txt
+          scripts/crypt.sh enc base.db out/base.db.enc
+          echo '### BASE ホスト一覧の進捗' >> "$GITHUB_STEP_SUMMARY"
+          shoplist --db base.db status >> "$GITHUB_STEP_SUMMARY"
+          if [ -f discover.done ]; then echo '全クロールの確認が完了' >> "$GITHUB_STEP_SUMMARY"; else echo '確認は途中(再実行で続きから)' >> "$GITHUB_STEP_SUMMARY"; fi
+
+      # 次の実行が続きから始められるように、進捗DB(暗号化)を残す
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: always() && hashFiles('out/base.db.enc') != ''
+        with:
+          name: base-data
+          path: out/
+          retention-days: 90
+
+      # ホスト名の一覧(個人情報ではない。公開されている店舗のURLの一部)。そのままダウンロードできるように、暗号化しない
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('hosts/base_hosts.txt') != ''
+        with:
+          name: base-hosts
+          path: hosts/
+          retention-days: 90
+
+      # 集め終わったら、ホスト一覧をS3にアップロードする(未設定なら何もしない)。認証はOIDC
+      - name: Check whether to upload to S3
+        id: s3
+        if: always() && hashFiles('hosts/base_hosts.txt') != ''
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION_VAR: ${{ vars.AWS_REGION }}
+          FORCE: ${{ inputs.force_s3_upload }}
+        run: |
+          ready=false
+          if [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ]; then
+            if [ "$FORCE" = "true" ] || [ -f discover.done ]; then ready=true; fi
+          else
+            echo "S3の設定(変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET)が未設定なので、アップロードしません"
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        if: steps.s3.outputs.ready == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload the host list to S3
+        if: steps.s3.outputs.ready == 'true'
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          day=$(date -u +%Y%m%d)
+          for name in "base_hosts_${day}.txt" "base_hosts_latest.txt"; do
+            aws s3 cp hosts/base_hosts.txt "s3://${S3_BUCKET}/${prefix}/base/${name}" \
+              --sse AES256 --content-type "text/plain; charset=utf-8" --only-show-errors
+          done
+          msg="S3にアップロードしました: ${prefix}/base/base_hosts_${day}.txt と base_hosts_latest.txt ($(wc -l < hosts/base_hosts.txt) ホスト)"
+          echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+      # 連続実行: ホスト一覧づくりが終わっていなければ、次の実行をここで起動する(アップロードのあと)。
+      # 止めたいとき: Actions で base を Disable workflow にする / リポジトリ変数 BASE_CHAIN を false にする
+      - name: Start the next run right away if work remains
+        if: >-
+          ${{ !cancelled()
+          && env.CHAIN == 'true' && vars.BASE_CHAIN != 'false'
+          && steps.upload.outcome == 'success'
+          && steps.discover.outcome != 'failure' }}
+        run: |
+          if [ -f discover.done ]; then
+            msg="ホスト一覧づくりが完了したので、次の実行は起動しません"
+            echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          else
+            msg="ホスト一覧づくりが途中 → 次の実行を起動します"
+            echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            gh workflow run base.yml --ref "$GITHUB_REF_NAME" -f chain=true -f crawls="$CRAWLS" -f collect_minutes="$COLLECT_MINUTES"
+          fi

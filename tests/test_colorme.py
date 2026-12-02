@@ -226,3 +226,35 @@ def test_fetch_info_dead_custom_domain_is_not_counted_as_blocking(fast):
     assert dns.layout
     other = colorme.fetch_info(Boom(requests.exceptions.ConnectTimeout("timed out")), "x.shop-pro.jp")
     assert other.status == "error" and not other.layout
+
+
+def test_base_host_of_keeps_shop_hosts_only():
+    from shoplist_crawler import base
+    assert base.host_of("https://Sample-Shop.thebase.in/items/123") == "sample-shop.thebase.in"
+    assert base.host_of("https://thebase.in/") is None
+    assert base.host_of("https://admin.thebase.in/") is None
+    assert base.host_of("https://a.b.thebase.in/") is None
+    assert base.host_of("https://abc.shop-pro.jp/") is None  # 別のサービス
+
+
+def test_base_discover_uses_its_own_pattern(monkeypatch, tmp_path, fast):
+    seen = []
+
+    class BaseIndex(FakeIndex):
+        def get(self, url, params=None, timeout=None):
+            if params and params.get("url"):
+                seen.append(params["url"])
+            if params and params.get("page"):
+                p = int(params["page"])
+                rows = [{"url": f"https://base{p}.thebase.in/items/1"}, {"url": f"https://base{p}.shop-pro.jp/"}, {"url": "https://admin.thebase.in/"}]
+                return FakeResponse(text="\n".join(json.dumps(r) for r in rows))
+            return super().get(url, params, timeout)
+
+    monkeypatch.setattr(cli, "new_session", lambda: BaseIndex())
+    path = str(tmp_path / "b.db")
+    assert cli.main(["--db", path, "base-discover", "--delay", "0", "--crawls", "1"]) == 0
+    ids = sorted(r[0] for r in db.connect(path).execute("SELECT seller_id FROM sellers"))
+    assert ids == ["base0.thebase.in", "base1.thebase.in", "base2.thebase.in"]
+    assert set(seen) == {"*.thebase.in"}
+    out = tmp_path / "h.txt"
+    assert cli.main(["--db", path, "hosts", "--out", str(out)]) == 0 and len(out.read_text().splitlines()) == 3

@@ -9,7 +9,7 @@ import time
 
 import requests
 
-from . import anamall, api, aupay, categories, colorme, db, info, partition, probe
+from . import anamall, api, aupay, base, categories, colorme, db, info, partition, probe
 from .http import new_session
 
 
@@ -265,6 +265,16 @@ def cmd_aupay_discover(args) -> int:
 
 def cmd_colorme_discover(args) -> int:
     """カラーミーショップの店舗(<名前>.shop-pro.jp)の一覧を、Common Crawl の索引から集める。"""
+    return _cc_discover(args, colorme.PATTERN, colorme.host_of)
+
+
+def cmd_base_discover(args) -> int:
+    """BASEの店舗(<名前>.thebase.in)の一覧を、Common Crawl の索引から集める。"""
+    return _cc_discover(args, base.PATTERN, base.host_of)
+
+
+def _cc_discover(args, pattern: str, host_fn) -> int:
+    """Common Crawl の索引に pattern(例: *.shop-pro.jp)を問い合わせ、ホスト名を集めて sellers に追加する。"""
     conn = db.connect(args.db)
     session = new_session()
     deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
@@ -282,7 +292,7 @@ def cmd_colorme_discover(args) -> int:
         try:
             pages_key = colorme.unit(crawl_id, "pages")
             if db.unit_state(conn, pages_key) is None:
-                n_pages = colorme.num_pages(session, cdx_api)
+                n_pages = colorme.num_pages(session, cdx_api, pattern)
                 requests_made += 1
                 db.set_unit(conn, pages_key, "done", n_pages)
                 time.sleep(args.delay)
@@ -297,7 +307,7 @@ def cmd_colorme_discover(args) -> int:
                     print(db.counts(conn))
                     return 0
                 try:
-                    hosts = colorme.hosts_of(colorme.fetch_page(session, cdx_api, page))
+                    hosts = {h for h in map(host_fn, colorme.fetch_page(session, cdx_api, page, pattern)) if h}
                 except colorme.IndexError_ as e:
                     if e.status in (403, 429, 503):  # アクセス制限の可能性 → 叩き続けずに止める
                         raise
@@ -577,12 +587,19 @@ def build_parser() -> argparse.ArgumentParser:
     cd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル(連続実行の判断用)")
     cd.set_defaults(func=cmd_colorme_discover)
 
+    bd = sub.add_parser("base-discover", help="BASEの店舗(<名前>.thebase.in)の一覧を、Common Crawl の索引から集める")
+    bd.add_argument("--crawls", type=int, default=6, help="何件の(新しい順の)クロールを見るか (default: 6)")
+    bd.add_argument("--delay", type=float, default=colorme.DEFAULT_DELAY, help="索引へのリクエスト間隔(秒) (default: 2)")
+    bd.add_argument("--max-minutes", type=float, default=0, help="この時間(分)で中断する。進捗は保存され、再実行で続きから (0=無制限)")
+    bd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル")
+    bd.set_defaults(func=cmd_base_discover)
+
     cdg = sub.add_parser("colorme-diagnose", help="カラーミーショップの店舗情報ページの書式を、数店だけ調べる(診断用。項目名だけ表示)")
     cdg.add_argument("--limit", type=int, default=10, help="調べる店舗数 (default: 10)")
     cdg.add_argument("--delay", type=float, default=3.0, help="リクエスト間隔(秒) (default: 3)")
     cdg.set_defaults(func=cmd_colorme_diagnose)
 
-    ch = sub.add_parser("colorme-hosts", help="集めたホスト名を、1行1ホストのテキストに書き出す")
+    ch = sub.add_parser("colorme-hosts", aliases=["hosts"], help="集めたホスト名を、1行1ホストのテキストに書き出す(どのモールのDBでも使える)")
     ch.add_argument("--out", default="colorme_hosts.txt")
     ch.set_defaults(func=cmd_colorme_hosts)
 
