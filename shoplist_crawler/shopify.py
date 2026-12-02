@@ -16,6 +16,7 @@ import re
 from urllib.parse import urlsplit
 
 from . import colorme
+from .info import FetchResult, SAMPLE_HEADERS, squash_japanese_spaces
 
 DOMAIN = "myshopify.com"
 PATTERN = "*.myshopify.com"
@@ -89,3 +90,121 @@ def body_shapes(html: str, count: int = 40) -> list[str]:
         shape = f"<{len(rest)}文字{'+' + '+'.join(flags) if flags else ''}>"
         out.append(f"  +{k}: " + (f"[{label}]" + shape if label else shape))
     return out
+
+
+_LABELS = {
+    "businessKind": ("販売業者", "販売事業者", "販売会社", "事業者", "事業者名", "事業者の名称", "会社名", "運営会社", "運営者", "屋号", "社名", "法人名",
+                     "店舗運営会社", "店舗運営者", "販売元", "運営元", "Seller", "Business name", "Company"),
+    "contactPerson": ("運営統括責任者", "運営統括責任者名", "運営責任者", "運営責任者名", "責任者", "代表者", "代表者名", "代表取締役", "代表"),
+    "companyAddress": ("所在地", "事業者の所在地", "会社所在地", "店舗所在地", "販売業者の所在地", "住所", "Address"),
+    "companyPost": ("郵便番号",),
+    "contactTel": ("電話番号", "電話", "TEL", "Tel", "Phone"),
+    "contactMail": ("メールアドレス", "メール", "E-mail", "Email", "Mail"),
+}
+# 値を読む範囲の区切りになる、ほかの項目名
+_OTHER = ("販売価格", "商品代金以外", "追加手数料", "支払方法", "お支払い", "支払時期", "支払期限", "代金の支払", "引き渡し", "引渡し", "お届け", "配送", "送料",
+          "返品", "返金", "交換", "不良品", "営業時間", "定休日", "販売数量", "申込", "お問い合わせ", "お問合せ", "お問合わせ", "連絡先", "特定商取引法", "注文方法", "FAX", "ファックス")
+_KEY = {lab: key for key, labs in _LABELS.items() for lab in labs}
+_ALL = sorted(set(_KEY) | set(_OTHER), key=len, reverse=True)
+_SEP = " \t\u3000:：|｜】]）)・●■◆□○▼▽※-"
+_POSTAL = re.compile(r"〒?\s*(\d{3})\s*[-‐ー−]?\s*(\d{4})")
+
+
+def _label_of(line: str) -> tuple[str, str] | None:
+    """行の先頭が項目名なら (項目名, 同じ行にある値) を返す。"""
+    t = line.lstrip("【[（(" + colorme._BULLETS)
+    for lab in _ALL:
+        if t.startswith(lab):
+            rest = t[len(lab):]
+            if rest == "" or rest[0] in _SEP:
+                return lab, rest.lstrip(_SEP).strip()
+    return None
+
+
+def _closed(html: str) -> bool:
+    """準備中(パスワード付き)の店舗は、どのパスでも同じパスワード入力のページが返る。"""
+    return bool(re.search(r"storefront_password|action=[\"']/password", html))
+
+
+def parse_legal(html: str) -> dict | None:
+    """特定商取引法のポリシーページから、事業者の情報を取り出す。読み取れなければ None。"""
+    lines = policy_lines(html)
+    values: dict[str, list[str]] = {}
+    i = 0
+    while i < len(lines):
+        found = _label_of(lines[i])
+        if not found:
+            i += 1
+            continue
+        lab, inline = found
+        key = _KEY.get(lab)
+        vals = [inline] if inline else []
+        j = i + 1
+        # 値が次の行にある書式(項目名だけの行)。住所は、郵便番号だけの行のあとに本体が続く書式もあるので、2行まで。次の項目名が出たら止める
+        need = 2 if key == "companyAddress" else 1
+        if inline and key == "companyAddress" and not re.search(r"[都道府県市区町村郡]", inline):
+            need = 2
+        elif inline:
+            need = 0
+        while j < len(lines) and len(vals) < need and not _label_of(lines[j]):
+            vals.append(lines[j])
+            j += 1
+        if key and key not in values and vals:
+            values[key] = vals
+        i = max(j, i + 1)
+    seller: dict = {}
+    if values.get("businessKind"):
+        seller["businessKind"] = values["businessKind"][0]
+    if values.get("contactPerson"):
+        seller["contactPerson"] = values["contactPerson"][0]
+    addr_text = " ".join(values.get("companyAddress", []))
+    if values.get("companyPost"):
+        addr_text = values["companyPost"][0] + " " + addr_text
+    m = _POSTAL.search(addr_text)
+    if m:
+        seller["companyPost"] = f"{m.group(1)}-{m.group(2)}"
+        addr_text = (addr_text[:m.start()] + " " + addr_text[m.end():]).strip()
+    addr_text = re.sub(r"\s+", " ", addr_text).strip(" ,、")
+    if addr_text:
+        seller["companyAddress"] = addr_text
+    tel = colorme._PHONE.search(" ".join(values.get("contactTel", [])))
+    if tel:
+        seller["contactTel"] = tel.group(0)
+    mail = colorme._EMAIL.search(" ".join(values.get("contactMail", []))) or colorme._EMAIL.search(" ".join(lines))
+    if mail:
+        seller["contactMail"] = mail.group(0)
+    if not any(seller.get(k) for k in ("businessKind", "companyAddress", "contactTel", "contactMail")):
+        return None
+    og = re.search(r'<meta[^>]+property="og:site_name"[^>]+content="([^"]*)"', html, re.I) or re.search(r'<meta[^>]+content="([^"]*)"[^>]+property="og:site_name"', html, re.I)
+    name = htmlmod.unescape(og.group(1)).strip() if og else ""
+    if not name:
+        title = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+        if title:
+            t = htmlmod.unescape(re.sub(r"<[^>]+>", "", title.group(1))).strip()
+            parts = re.split(r"\s[–—|-]\s", t)
+            name = parts[-1].strip() if len(parts) > 1 else ""
+    if name:
+        seller["name"] = name
+    return seller
+
+
+def fetch_info(session, host: str) -> FetchResult:
+    return colorme.fetch_page_info(session, host, info_url(host), parse_legal, closed=_closed)
+
+
+def to_sample_row(host: str, seller: dict) -> dict:
+    """Yahoo と同じ11列(カテゴリー以外)。フリガナ・カテゴリーは無く、「代表者」は運営責任者と同じ欄に入れる。"""
+    post = seller.get("companyPost") or ""
+    row = {h: "" for h in SAMPLE_HEADERS}
+    row.update({
+        "URL": seller.get("finalHost") and f"https://{seller['finalHost']}{LEGAL_PATH}" or info_url(host),
+        "会社名（商号）": seller.get("businessKind") or "",
+        "郵便番号": f"〒{post}" if post else "",
+        "住所": seller.get("companyAddress") or "",
+        "ストア名": seller.get("name") or "",
+        "運営責任者": squash_japanese_spaces(seller.get("contactPerson") or ""),
+        "お問い合わせ電話番号": seller.get("contactTel") or "",
+        "お問い合わせメールアドレス": seller.get("contactMail") or "",
+    })
+    del row["カテゴリー"]
+    return row

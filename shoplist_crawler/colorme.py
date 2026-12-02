@@ -204,7 +204,7 @@ def parse_sk(html: str) -> dict | None:
     return {k: v for k, v in out.items() if v}
 
 
-def fetch_page_info(session: requests.Session, host: str, url: str, parse) -> FetchResult:
+def fetch_page_info(session: requests.Session, host: str, url: str, parse, closed=None) -> FetchResult:
     """店舗の「特定商取引法」ページを1回取得して parse(html) にかける。カラーミーショップ・BASE で共通。"""
     try:
         resp = get_with_retry(session, url, timeout=30.0, sleep=_sleep)
@@ -216,6 +216,8 @@ def fetch_page_info(session: requests.Session, host: str, url: str, parse) -> Fe
         return FetchResult("not_found")
     if resp.status_code != 200:
         return FetchResult("error", error=f"HTTP {resp.status_code}")
+    if closed is not None and closed(resp.text):
+        return FetchResult("not_found")  # 準備中(パスワード付き)など、公開されていない店舗
     try:
         seller = parse(resp.text)
     except Exception as e:  # 1ページの変わった書式で、全体を止めない
