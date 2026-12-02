@@ -120,8 +120,9 @@ def info_url(host: str) -> str:
     return f"https://{host}{SK_PATH}"
 
 
-def unit(crawl_id: str, page: int | str) -> str:
-    return f"cc|{crawl_id}|{page}"
+def unit(crawl_id: str, page: int | str, pattern: str | None = None) -> str:
+    """進捗のキー。パターンを指定しないときは、これまでと同じ形(進捗を引き継ぐため)。"""
+    return f"cc|{crawl_id}|{page}" if pattern is None else f"cc|{crawl_id}|{pattern}|{page}"
 
 
 def hosts_of(urls) -> set[str]:

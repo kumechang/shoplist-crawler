@@ -235,9 +235,13 @@ def test_base_host_of_keeps_shop_hosts_only():
     assert base.host_of("https://admin.thebase.in/") is None
     assert base.host_of("https://a.b.thebase.in/") is None
     assert base.host_of("https://abc.shop-pro.jp/") is None  # 別のサービス
+    for d in base.DOMAINS:  # BASEの全ドメイン
+        assert base.host_of(f"https://shop1.{d}/items/1") == f"shop1.{d}"
+    assert base.host_of("https://base.shop/") is None
 
 
 def test_base_discover_uses_its_own_pattern(monkeypatch, tmp_path, fast):
+    from shoplist_crawler import base
     seen = []
 
     class BaseIndex(FakeIndex):
@@ -255,6 +259,29 @@ def test_base_discover_uses_its_own_pattern(monkeypatch, tmp_path, fast):
     assert cli.main(["--db", path, "base-discover", "--delay", "0", "--crawls", "1"]) == 0
     ids = sorted(r[0] for r in db.connect(path).execute("SELECT seller_id FROM sellers"))
     assert ids == ["base0.thebase.in", "base1.thebase.in", "base2.thebase.in"]
-    assert set(seen) == {"*.thebase.in"}
+    assert set(seen) == set(base.PATTERNS)  # BASEの全ドメインに問い合わせる
     out = tmp_path / "h.txt"
     assert cli.main(["--db", path, "hosts", "--out", str(out)]) == 0 and len(out.read_text().splitlines()) == 3
+
+
+def test_base_discover_collects_every_domain_and_keeps_old_progress_keys(monkeypatch, tmp_path, fast):
+    from shoplist_crawler import base
+
+    class PerDomain(FakeIndex):
+        def get(self, url, params=None, timeout=None):
+            p = params or {}
+            if p.get("page") and p.get("url"):
+                dom = p["url"][2:]
+                return FakeResponse(text=json.dumps({"url": f"https://shop{p['page']}.{dom}/"}))
+            if p.get("showNumPages"):
+                return FakeResponse(json_data={"pages": 1})
+            return super().get(url, params, timeout)
+
+    monkeypatch.setattr(cli, "new_session", lambda: PerDomain())
+    path = str(tmp_path / "b.db")
+    assert cli.main(["--db", path, "base-discover", "--delay", "0", "--crawls", "1"]) == 0
+    conn = db.connect(path)
+    ids = sorted(r[0] for r in conn.execute("SELECT seller_id FROM sellers"))
+    assert ids == sorted(f"shop0.{d}" for d in base.DOMAINS)
+    assert db.unit_state(conn, colorme.unit("CC-MAIN-2026-33", 0)) == "done"  # 先頭(thebase.in)は、これまでと同じキー
+    assert db.unit_state(conn, colorme.unit("CC-MAIN-2026-33", 0, "*.base.shop")) == "done"

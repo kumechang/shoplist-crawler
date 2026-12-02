@@ -266,16 +266,16 @@ def cmd_aupay_discover(args) -> int:
 
 def cmd_colorme_discover(args) -> int:
     """カラーミーショップの店舗(<名前>.shop-pro.jp)の一覧を、Common Crawl の索引から集める。"""
-    return _cc_discover(args, colorme.PATTERN, colorme.host_of)
+    return _cc_discover(args, [colorme.PATTERN], colorme.host_of)
 
 
 def cmd_base_discover(args) -> int:
     """BASEの店舗(<名前>.thebase.in)の一覧を、Common Crawl の索引から集める。"""
-    return _cc_discover(args, base.PATTERN, base.host_of)
+    return _cc_discover(args, list(base.PATTERNS), base.host_of)
 
 
-def _cc_discover(args, pattern: str, host_fn) -> int:
-    """Common Crawl の索引に pattern(例: *.shop-pro.jp)を問い合わせ、ホスト名を集めて sellers に追加する。"""
+def _cc_discover(args, patterns: list[str], host_fn) -> int:
+    """Common Crawl の索引に パターン(例: *.shop-pro.jp。複数なら、クロールごとに順に)を問い合わせ、ホスト名を集めて sellers に追加する。"""
     conn = db.connect(args.db)
     session = new_session()
     deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
@@ -290,50 +290,53 @@ def _cc_discover(args, pattern: str, host_fn) -> int:
     print(f"対象のクロール {len(crawls)} 件: " + ", ".join(c for c, _ in crawls))
     new_total, requests_made, failed_pages, consecutive_failures = 0, 0, 0, 0
     for crawl_id, cdx_api in crawls:
-        try:
-            pages_key = colorme.unit(crawl_id, "pages")
-            if db.unit_state(conn, pages_key) is None:
-                n_pages = colorme.num_pages(session, cdx_api, pattern)
-                requests_made += 1
-                db.set_unit(conn, pages_key, "done", n_pages)
-                time.sleep(args.delay)
-            else:
-                n_pages = conn.execute("SELECT total FROM crawl_units WHERE unit=?", (pages_key,)).fetchone()[0] or 0
-            crawl_new = 0
-            for page in range(n_pages):
-                if db.unit_state(conn, colorme.unit(crawl_id, page)) == "done":
-                    continue
-                if deadline and time.monotonic() > deadline:
-                    print(f"時間切れのため中断します(進捗は保存済み)。今回の新規ホスト {new_total} 件 / 索引へのアクセス {requests_made} 回")
-                    print(db.counts(conn))
-                    return 0
-                try:
-                    hosts = {h for h in map(host_fn, colorme.fetch_page(session, cdx_api, page, pattern)) if h}
-                except colorme.IndexError_ as e:
-                    if e.status in (403, 429, 503):  # アクセス制限の可能性 → 叩き続けずに止める
-                        raise
-                    # 500/502/504 や通信エラー: そのページだけ飛ばす(完了にしない=次の実行でやり直す)。続くようなら止める
-                    failed_pages += 1
-                    consecutive_failures += 1
-                    print(f"{crawl_id}: {page + 1}ページ目を取得できませんでした({e})。飛ばします(次の実行でやり直し)", file=sys.stderr, flush=True)
-                    if consecutive_failures >= MAX_CONSECUTIVE_ERRORS_INDEX:
-                        print(f"索引のエラーが{consecutive_failures}ページ続いたため中断します(進捗は保存済み)", file=sys.stderr)
-                        return 1
+        for idx, pattern in enumerate(patterns):
+            tag = crawl_id if idx == 0 else f"{crawl_id} {pattern}"
+            key_pattern = None if idx == 0 else pattern  # 最初のパターンのキーは、これまでと同じ(進捗を引き継ぐ)
+            try:
+                pages_key = colorme.unit(crawl_id, "pages", key_pattern)
+                if db.unit_state(conn, pages_key) is None:
+                    n_pages = colorme.num_pages(session, cdx_api, pattern)
+                    requests_made += 1
+                    db.set_unit(conn, pages_key, "done", n_pages)
                     time.sleep(args.delay)
-                    continue
-                consecutive_failures = 0
-                requests_made += 1
-                new = db.add_ids(conn, [(h, "") for h in sorted(hosts)])
-                db.set_unit(conn, colorme.unit(crawl_id, page), "done", len(hosts))
-                crawl_new += new
-                new_total += new
-                if page % 10 == 0 or page == n_pages - 1:
-                    print(f"{crawl_id}: {page + 1}/{n_pages} ページ / このクロールの新規 {crawl_new}", flush=True)
-                time.sleep(args.delay)
-            print(f"{crawl_id}: 完了(全{n_pages}ページ / 新規 {crawl_new})", flush=True)
-        except colorme.IndexError_ as e:
-            print(f"{crawl_id}: エラー: {e}(進捗は保存済み。後で再実行すると続きから)", file=sys.stderr)
-            return 3 if e.status in (403, 429, 503) else 1
+                else:
+                    n_pages = conn.execute("SELECT total FROM crawl_units WHERE unit=?", (pages_key,)).fetchone()[0] or 0
+                crawl_new = 0
+                for page in range(n_pages):
+                    if db.unit_state(conn, colorme.unit(crawl_id, page, key_pattern)) == "done":
+                        continue
+                    if deadline and time.monotonic() > deadline:
+                        print(f"時間切れのため中断します(進捗は保存済み)。今回の新規ホスト {new_total} 件 / 索引へのアクセス {requests_made} 回")
+                        print(db.counts(conn))
+                        return 0
+                    try:
+                        hosts = {h for h in map(host_fn, colorme.fetch_page(session, cdx_api, page, pattern)) if h}
+                    except colorme.IndexError_ as e:
+                        if e.status in (403, 429, 503):  # アクセス制限の可能性 → 叩き続けずに止める
+                            raise
+                        # 500/502/504 や通信エラー: そのページだけ飛ばす(完了にしない=次の実行でやり直す)。続くようなら止める
+                        failed_pages += 1
+                        consecutive_failures += 1
+                        print(f"{tag}: {page + 1}ページ目を取得できませんでした({e})。飛ばします(次の実行でやり直し)", file=sys.stderr, flush=True)
+                        if consecutive_failures >= MAX_CONSECUTIVE_ERRORS_INDEX:
+                            print(f"索引のエラーが{consecutive_failures}ページ続いたため中断します(進捗は保存済み)", file=sys.stderr)
+                            return 1
+                        time.sleep(args.delay)
+                        continue
+                    consecutive_failures = 0
+                    requests_made += 1
+                    new = db.add_ids(conn, [(h, "") for h in sorted(hosts)])
+                    db.set_unit(conn, colorme.unit(crawl_id, page, key_pattern), "done", len(hosts))
+                    crawl_new += new
+                    new_total += new
+                    if page % 10 == 0 or page == n_pages - 1:
+                        print(f"{tag}: {page + 1}/{n_pages} ページ / このクロールの新規 {crawl_new}", flush=True)
+                    time.sleep(args.delay)
+                print(f"{tag}: 完了(全{n_pages}ページ / 新規 {crawl_new})", flush=True)
+            except colorme.IndexError_ as e:
+                print(f"{tag}: エラー: {e}(進捗は保存済み。後で再実行すると続きから)", file=sys.stderr)
+                return 3 if e.status in (403, 429, 503) else 1
     if failed_pages:
         print(f"{failed_pages} ページを取得できませんでした(次の実行でやり直します)。今回の新規ホスト {new_total} 件")
         print(db.counts(conn))
