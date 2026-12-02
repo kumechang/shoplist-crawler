@@ -41,6 +41,7 @@ on:
 permissions:
   contents: read
   actions: write # 前回のArtifactのダウンロードと、次の実行の起動(連続実行)のため
+  id-token: write # AWS(S3)へのOIDC接続のため
 
 # 同時実行するとDBが食い違うので直列にする
 concurrency:
@@ -149,6 +150,51 @@ jobs:
           name: shops-data
           path: out/
           retention-days: 90
+
+      # CSVをS3にアップロードする(実行のたびに上書き。収集の途中でも、そこまでの分を上げる)。
+      #  shops/yahoo/yahoo_latest.csv … 11列の固定フォーマット / yahoo_full_latest.csv … 店舗ごとの詳細(発見日・情報取得日・最終変更日つき)
+      # リポジトリ変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET(任意: S3_PREFIX)が未設定なら、何もしない。
+      # S3に失敗しても、連続実行は止めない。CSVには個人情報が含まれるので、バケットは非公開にすること。
+      - name: Check whether to upload the CSV to S3
+        id: s3
+        if: always() && hashFiles('shops.csv') != ''
+        continue-on-error: true
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION_VAR: ${{ vars.AWS_REGION }}
+        run: |
+          ready=false
+          if [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ]; then ready=true
+          else echo "S3の設定(変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET)が未設定なので、アップロードしません"; fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        if: always() && steps.s3.outputs.ready == 'true'
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload CSV to S3
+        if: always() && steps.s3.outputs.ready == 'true'
+        continue-on-error: true
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          day=$(date -u +%Y%m%d)
+          for pair in "shops.csv:yahoo" "shops_full.csv:yahoo_full"; do
+            src="${pair%%:*}"; base="${pair##*:}"
+            for name in "${base}_${day}.csv" "${base}_latest.csv"; do
+              aws s3 cp "$src" "s3://${S3_BUCKET}/${prefix}/yahoo/${name}" \
+                --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+            done
+          done
+          msg="S3にアップロードしました: ${prefix}/yahoo/ の yahoo_latest.csv($(wc -l < shops.csv) 行)と yahoo_full_latest.csv($(wc -l < shops_full.csv) 行)"
+          echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
 
       # 連続実行: GitHub の cron は遅れたり飛ばされたりするので、やることが残っていれば、
       # 次の実行をここで起動する(前回のArtifactを復元するため、必ずアップロードのあと)。
