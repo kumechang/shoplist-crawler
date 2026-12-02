@@ -60,9 +60,9 @@ def policy_region(html: str) -> str:
     return body[: m.start()] if m else body
 
 
-def policy_lines(html: str) -> list[str]:
+def policy_lines(html: str, limit: int | None = MAX_REGION) -> list[str]:
     """本文を、1行1項目の文字列にする(<br>・段落・表の行・セルの区切りを、行の区切りとして扱う)。"""
-    t = re.sub(r"<script.*?</script>|<style.*?</style>|<!--.*?-->", "", policy_region(html)[:MAX_REGION], flags=re.S)
+    t = re.sub(r"<script.*?</script>|<style.*?</style>|<!--.*?-->", "", policy_region(html)[:limit], flags=re.S)
     t = re.sub(r"<br\s*/?>|</?(?:p|tr|li|h\d|div|dd|dt|th|td|dl|table|ul|ol|section|article|blockquote)\b[^>]*>", "\n", t, flags=re.I)
     t = htmlmod.unescape(re.sub(r"<[^>]+>", "", t))
     out = []
@@ -127,10 +127,10 @@ def _closed(html: str) -> bool:
     return bool(re.search(r"storefront_password|action=[\"']/password", html))
 
 
-def parse_legal(html: str) -> dict | None:
+def parse_legal(html: str, whole: bool = False) -> dict | None:
     """特定商取引法のポリシーページから、事業者の情報を取り出す。読み取れなければ None。"""
-    lines = policy_lines(html)
-    bounded = len(policy_region(html)) <= MAX_REGION  # 本文の終わりを見つけられたときだけ、ラベル無しのメールも拾う
+    lines = policy_lines(html, None if whole else MAX_REGION)
+    bounded = not whole and len(policy_region(html)) <= MAX_REGION  # 本文の終わりを見つけられたときだけ、ラベル無しのメールも拾う
     values: dict[str, list[str]] = {}
     i = 0
     while i < len(lines):

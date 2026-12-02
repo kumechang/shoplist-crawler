@@ -1,0 +1,213 @@
+name: wix
+
+# Wix の無料ドメイン(<ユーザー>.wixsite.com/<サイト名> など)のサイト一覧を集める(お試し)。ほかのモールとは別のDB・別のArtifact。
+# 集め方は shopify などと同じ: Common Crawl の索引に `*.wixsite.com` などのURLを問い合わせ、「ホスト名/最初のパス」だけを取り出す。
+# 既定では、日本語のページがあるサイトだけ(索引の `~languages:jpn`)。独自ドメインのWixサイトは、URLからWixと判別できないので集められない。
+#  ② 取得: サイトのトップページから「特定商取引」のリンクをたどり、そのページを読む(1サイト2リクエスト。robots.txt は `?lightbox=` 以外を禁止していない)
+#      リンクが無いサイト(ストアではない)は、情報なしとして扱う
+# やることが残っていれば、終わったあとに次の実行を自分で起動する(止め方は下)。
+on:
+  workflow_dispatch:
+    inputs:
+      crawls:
+        description: "新しい順に、何件のクロール(1件=約1か月ぶん)を見るか。初回は多め(例: 24)、毎月の更新は 3 程度で足りる"
+        type: string
+        default: "6"
+      collect_minutes:
+        description: "ホスト一覧づくり(①)に使う最大時間(分)。途中で終わっても、進捗は保存され、次の実行で続きから"
+        type: string
+        default: "90"
+      chain:
+        description: "やることが残っていれば、終わったあとに次の実行を自動で起動し続ける"
+        type: boolean
+        default: false
+      limit:
+        description: "店舗情報の取得(②): 今回取得する最大店舗数"
+        type: string
+        default: "5000"
+      refresh_limit:
+        description: "既存店舗の更新チェック(③): 今回チェックする最大店舗数"
+        type: string
+        default: "3000"
+      refresh_days:
+        description: "取得からこの日数が経った店舗を更新チェックする"
+        type: string
+        default: "30"
+      force_s3_upload:
+        description: "集め終わっていなくても、いまのホスト一覧をS3にアップロードする(動作確認用)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write # 前回のArtifactのダウンロードと、次の実行の起動(連続実行)のため
+  id-token: write # AWS(S3)へのOIDC接続のため
+
+concurrency:
+  group: wix
+  cancel-in-progress: false
+
+jobs:
+  wix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      CRAWLS: ${{ inputs.crawls || '6' }}
+      COLLECT_MINUTES: ${{ inputs.collect_minutes || '90' }}
+      LIMIT: ${{ inputs.limit || '5000' }}
+      REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
+      REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
+      CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
+      # restore_db.sh に渡す(他のサイトとは別のArtifact・ファイル名)
+      WORKFLOW_FILE: wix.yml
+      ARTIFACT_NAME: wix-data
+      ENC_FILE: wix.db.enc
+      DB_FILE: wix.db
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install .
+
+      - name: Check secrets
+        run: |
+          if [ -z "$DB_PASSPHRASE" ]; then
+            echo "::error::Secret DB_PASSPHRASE が未設定です(進捗DBを暗号化して保存するために必須)"
+            exit 1
+          fi
+
+      - name: Restore DB from previous run
+        run: scripts/restore_db.sh
+
+      # ① ホスト一覧づくり(Common Crawl の索引。時間が来たら、進捗を保存して、次の工程へ)
+      - name: "① Discover shop hosts (Common Crawl index)"
+        id: discover
+        # 503などで止められたときは失敗になるが、集めた分は保存されている(次の実行は起動しない)
+        continue-on-error: true
+        timeout-minutes: 110
+        run: |
+          shoplist --db wix.db wix-discover --crawls "$CRAWLS" --max-minutes "$COLLECT_MINUTES" --done-file discover.done
+
+      # ② 新店舗の情報取得(3秒おき)。INTで打ち切っても取得済み分は保存済みで、次回は続きから
+      - name: "② Fetch info of new shops"
+        id: fetch
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        run: |
+          timeout -s INT 10500 shoplist --db wix.db fetch --site wix --limit "$LIMIT" || [ $? -eq 124 ]
+
+      # ③ 既存店舗の更新チェック
+      - name: "③ Refresh existing shops"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: |
+          timeout -s INT 3000 shoplist --db wix.db refresh --site wix --older-than-days "$REFRESH_DAYS" --limit "$REFRESH_LIMIT" || [ $? -eq 124 ]
+
+      - name: Export, encrypt
+        if: always() && hashFiles('wix.db') != ''
+        run: |
+          mkdir -p out hosts
+          shoplist --db wix.db hosts --out hosts/wix_hosts.txt
+          shoplist --db wix.db export --site wix --out wix.csv
+          shoplist --db wix.db export --site wix --format full --include-closed --out wix_full.csv
+          shoplist --db wix.db changes --since-days 3650 --out wix_changes.csv
+          scripts/crypt.sh enc wix.db out/wix.db.enc
+          scripts/crypt.sh enc wix.csv out/wix.csv.enc
+          scripts/crypt.sh enc wix_full.csv out/wix_full.csv.enc
+          scripts/crypt.sh enc wix_changes.csv out/wix_changes.csv.enc
+          echo '### Wix サイト一覧の進捗' >> "$GITHUB_STEP_SUMMARY"
+          shoplist --db wix.db status >> "$GITHUB_STEP_SUMMARY"
+          if [ -f discover.done ]; then echo '全クロールの確認が完了' >> "$GITHUB_STEP_SUMMARY"; else echo '確認は途中(再実行で続きから)' >> "$GITHUB_STEP_SUMMARY"; fi
+          echo '### 列ごとの埋まり具合(件数のみ)' >> "$GITHUB_STEP_SUMMARY"
+          shoplist --db wix.db fill-rate --site wix | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # 次の実行が続きから始められるように、進捗DB(暗号化)を残す
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: always() && hashFiles('out/wix.db.enc') != ''
+        with:
+          name: wix-data
+          path: out/
+          retention-days: 90
+
+      # ホスト名の一覧(個人情報ではない。公開されている店舗のURLの一部)。そのままダウンロードできるように、暗号化しない
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('hosts/wix_hosts.txt') != ''
+        with:
+          name: wix-hosts
+          path: hosts/
+          retention-days: 90
+
+      # 集め終わったら、ホスト一覧をS3にアップロードする(未設定なら何もしない)。認証はOIDC
+      - name: Check whether to upload to S3
+        id: s3
+        if: always() && hashFiles('hosts/wix_hosts.txt') != ''
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION_VAR: ${{ vars.AWS_REGION }}
+          FORCE: ${{ inputs.force_s3_upload }}
+        run: |
+          ready=false
+          if [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ]; then
+            pending=$(shoplist --db wix.db pending-count)
+            if [ "$FORCE" = "true" ] || { [ -f discover.done ] && [ "$pending" -eq 0 ]; }; then ready=true; fi
+          else
+            echo "S3の設定(変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET)が未設定なので、アップロードしません"
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        if: steps.s3.outputs.ready == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload the host list and the CSV to S3
+        if: steps.s3.outputs.ready == 'true'
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          day=$(date -u +%Y%m%d)
+          for name in "wix_hosts_${day}.txt" "wix_hosts_latest.txt"; do
+            aws s3 cp hosts/wix_hosts.txt "s3://${S3_BUCKET}/${prefix}/wix/${name}" \
+              --sse AES256 --content-type "text/plain; charset=utf-8" --only-show-errors
+          done
+          for name in "wix_${day}.csv" "wix_latest.csv"; do
+            aws s3 cp wix.csv "s3://${S3_BUCKET}/${prefix}/wix/${name}" \
+              --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+          done
+          msg="S3にアップロードしました: ${prefix}/wix/ の wix_hosts_*.txt($(wc -l < hosts/wix_hosts.txt) ホスト)と wix_*.csv($(wc -l < wix.csv) 行)"
+          echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+      # 連続実行: やることが残っていれば、次の実行をここで起動する(アップロードのあと)。
+      # 止めたいとき: Actions で wix を Disable workflow にする / リポジトリ変数 WIX_CHAIN を false にする
+      - name: Start the next run right away if work remains
+        if: >-
+          ${{ !cancelled()
+          && env.CHAIN == 'true' && vars.WIX_CHAIN != 'false'
+          && steps.upload.outcome == 'success'
+          && steps.fetch.outcome != 'failure'
+          && steps.discover.outcome != 'failure' }}
+        run: |
+          pending=$(shoplist --db wix.db pending-count)
+          if [ -f discover.done ]; then discovery="完了"; else discovery="継続中"; fi
+          if [ "$pending" -gt 0 ] || [ "$discovery" != "完了" ]; then
+            msg="未取得 ${pending} 件 / ホスト一覧づくり ${discovery} → 次の実行を起動します"
+            echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            gh workflow run wix.yml --ref "$GITHUB_REF_NAME" -f chain=true -f crawls="$CRAWLS" \
+              -f collect_minutes="$COLLECT_MINUTES" -f limit="$LIMIT" -f refresh_limit="$REFRESH_LIMIT" -f refresh_days="$REFRESH_DAYS"
+          else
+            msg="やることが残っていないので、次の実行は起動しません"
+            echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          fi

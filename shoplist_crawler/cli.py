@@ -10,7 +10,7 @@ import time
 import requests
 from urllib.parse import urlsplit
 
-from . import shopify, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
+from . import shopify, wix, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
 from .http import new_session
 
 
@@ -201,6 +201,8 @@ def _site(args):
         return colorme.fetch_info, colorme.DEFAULT_DELAY_FETCH, colorme.to_sample_row
     if site == "base":
         return base.fetch_info, base.DEFAULT_DELAY_FETCH, base.to_sample_row
+    if site == "wix":
+        return wix.fetch_info, wix.DEFAULT_DELAY_FETCH, wix.to_sample_row
     if site == "shopify":
         return shopify.fetch_info, shopify.DEFAULT_DELAY_FETCH, shopify.to_sample_row
     return None, 2.0, None
@@ -283,10 +285,16 @@ def cmd_shopify_discover(args) -> int:
     return _cc_discover(args, [shopify.PATTERN], shopify.host_of)
 
 
+def cmd_wix_discover(args) -> int:
+    """Wixの無料ドメインのサイト(ホスト名/サイト名)の一覧を、Common Crawl の索引から集める。既定では、日本語のページがあるものだけ。"""
+    return _cc_discover(args, list(wix.PATTERNS), wix.site_of)
+
+
 def _cc_discover(args, patterns: list[str], host_fn) -> int:
     """Common Crawl の索引に パターン(例: *.shop-pro.jp。複数なら、クロールごとに順に)を問い合わせ、ホスト名を集めて sellers に追加する。"""
     conn = db.connect(args.db)
     session = new_session()
+    extra = {"filter": args.filter} if getattr(args, "filter", "") else None  # 索引への追加の条件(例: 日本語のページだけ)
     deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
     if args.done_file and os.path.exists(args.done_file):
         os.remove(args.done_file)
@@ -305,7 +313,7 @@ def _cc_discover(args, patterns: list[str], host_fn) -> int:
             try:
                 pages_key = colorme.unit(crawl_id, "pages", key_pattern)
                 if db.unit_state(conn, pages_key) is None:
-                    n_pages = colorme.num_pages(session, cdx_api, pattern)
+                    n_pages = colorme.num_pages(session, cdx_api, pattern, extra)
                     requests_made += 1
                     db.set_unit(conn, pages_key, "done", n_pages)
                     time.sleep(args.delay)
@@ -320,7 +328,7 @@ def _cc_discover(args, patterns: list[str], host_fn) -> int:
                         print(db.counts(conn))
                         return 0
                     try:
-                        hosts = {h for h in map(host_fn, colorme.fetch_page(session, cdx_api, page, pattern)) if h}
+                        hosts = {h for h in map(host_fn, colorme.fetch_page(session, cdx_api, page, pattern, extra)) if h}
                     except colorme.IndexError_ as e:
                         if e.status in (403, 429, 503):  # アクセス制限の可能性 → 叩き続けずに止める
                             raise
@@ -671,7 +679,7 @@ def build_parser() -> argparse.ArgumentParser:
     ad.set_defaults(func=cmd_anamall_discover)
 
     fr = sub.add_parser("fill-rate", help="CSVの列ごとに、埋まっている店舗の数を表示する(値は出さない)")
-    fr.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify"), default="yahoo", help="対象のモール (default: yahoo)")
+    fr.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="対象のモール (default: yahoo)")
     fr.add_argument("--missing", action="append", help="この列が空の店舗のコードも表示する(複数指定可)")
     fr.set_defaults(func=cmd_fill_rate)
 
@@ -695,6 +703,14 @@ def build_parser() -> argparse.ArgumentParser:
     sd.add_argument("--max-minutes", type=float, default=0, help="この時間(分)で中断する。進捗は保存され、再実行で続きから (0=無制限)")
     sd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル")
     sd.set_defaults(func=cmd_shopify_discover)
+
+    wd = sub.add_parser("wix-discover", help="Wixの無料ドメインのサイト(ホスト名/サイト名)の一覧を、Common Crawl の索引から集める")
+    wd.add_argument("--crawls", type=int, default=6, help="何件の(新しい順の)クロールを見るか (default: 6)")
+    wd.add_argument("--delay", type=float, default=colorme.DEFAULT_DELAY, help="索引へのリクエスト間隔(秒) (default: 2)")
+    wd.add_argument("--max-minutes", type=float, default=0, help="この時間(分)で中断する。進捗は保存され、再実行で続きから (0=無制限)")
+    wd.add_argument("--filter", default="~languages:jpn", help="索引への追加の条件 (default: 日本語のページだけ。空文字で、すべて)")
+    wd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル")
+    wd.set_defaults(func=cmd_wix_discover)
 
     ccp = sub.add_parser("cc-pages", help="Common Crawl の最新クロールで、各パターンに合うURLが索引に何ページあるかを調べる")
     ccp.add_argument("--patterns", required=True, help="パターン(空白かカンマ区切り。例: '*.thebase.in *.base.shop')")
@@ -731,16 +747,16 @@ def build_parser() -> argparse.ArgumentParser:
     a.set_defaults(func=cmd_add_ids)
 
     f = sub.add_parser("fetch", help="未取得の店舗の会社概要ページを取得する")
-    f.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify"), default="yahoo", help="取得先のモール (default: yahoo)")
-    f.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒 / base=3秒 / shopify=3秒)")
+    f.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="取得先のモール (default: yahoo)")
+    f.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒 / base=3秒 / shopify=3秒 / wix=3秒)")
     f.add_argument("--limit", type=int, help="今回取得する最大件数")
     f.add_argument("--retry-errors", action="store_true", help="前回エラーだった店舗も再取得")
     f.set_defaults(func=cmd_fetch)
 
     r = sub.add_parser("refresh", help="取得から日数が経った店舗を取り直して、変更・閉店を記録する")
     r.add_argument("--older-than-days", type=float, default=30, help="取得からこの日数が経った店舗が対象 (default: 30)")
-    r.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify"), default="yahoo", help="取得先のモール (default: yahoo)")
-    r.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒 / base=3秒 / shopify=3秒)")
+    r.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="取得先のモール (default: yahoo)")
+    r.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒 / base=3秒 / shopify=3秒 / wix=3秒)")
     r.add_argument("--limit", type=int, help="今回チェックする最大件数")
     r.set_defaults(func=cmd_refresh)
 
@@ -754,7 +770,7 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--out", default="shops.csv")
     e.add_argument("--format", choices=("sample", "full"), default="sample",
                    help="sample=指定の列(店舗×カテゴリーごとに1行) / full=全項目(1店舗1行)")
-    e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify"), default="yahoo", help="CSVを作るモール (default: yahoo)")
+    e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="CSVを作るモール (default: yahoo)")
     e.add_argument("--include-closed", action="store_true", help="閉店・削除を検出した店舗(最後に取れた内容)も出力に含める")
     e.set_defaults(func=cmd_export)
 
