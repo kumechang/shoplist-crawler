@@ -203,6 +203,7 @@ def test_collect_categories_max_pass_stops_coarse_and_writes_done(tmp_path, monk
     class Fake:
         def __init__(self, *a, **k):
             self.new_sellers, self.saturated, self.deferred, self.max_level = 0, 0, 0, None
+            self.split_sorts, self.split_bonus = (), 0
 
         def crawl(self, t):
             seen_levels.append(self.max_level)
