@@ -91,6 +91,7 @@ def cmd_collect_categories(args) -> int:
     crawler = partition.Crawler(
         conn, session, appid, sort=args.sort, page_size=args.page_size, delay=args.delay,
         deadline=deadline, recrawl_days=args.recrawl_days or None, log=lambda m: print(m, flush=True),
+        split_sorts=tuple(x for x in re.split(r"[,\s]+", args.split_sorts) if x in api.SORTS),
     )
     try:
         levels = partition.PASS_LEVELS[: args.max_pass] if args.max_pass else partition.PASS_LEVELS
@@ -116,6 +117,8 @@ def cmd_collect_categories(args) -> int:
     if args.done_file:
         with open(args.done_file, "w", encoding="utf-8") as f:
             f.write("done\n")
+    if crawler.split_sorts:
+        print(f"並び順の追加({','.join(crawler.split_sorts)})で増えた店舗: {crawler.split_bonus} 件 / 今回の新規店舗 {crawler.new_sellers} 件")
     if len(levels) < len(partition.PASS_LEVELS) and crawler.deferred:
         print(f"パス{len(levels)}までの検索が完了しました(--max-pass {args.max_pass})。細かい価格帯 {crawler.deferred} 件は見送り。"
               f"今回の新規店舗 {crawler.new_sellers} 件。細かく取るときは --max-pass を増やす(0=最後まで)")
@@ -668,6 +671,7 @@ def build_parser() -> argparse.ArgumentParser:
     cc.add_argument("--estimate", action="store_true", help="各カテゴリーの商品件数を調べて、必要な時間を見積もるだけ")
     cc.add_argument("--recrawl-days", type=float, default=30,
                     help="この日数より古い検索の進捗は検索し直して、新しい店舗を見つける (default: 30, 0=やり直さない)")
+    cc.add_argument("--split-sorts", default="", help="件数が多くて分割する範囲で、先頭1ページだけ追加で取る並び順(カンマ区切り。例: '+price,-price,-review_count')。空=追加しない")
     cc.add_argument("--max-pass", type=int, default=0,
                     help=f"価格帯の分割を何パスまで進めるか(1〜{len(partition.PASS_LEVELS)})。0=最後まで。粗く取り切ったら発見完了とする (default: 0)")
     cc.add_argument("--max-minutes", type=float, help="この時間を過ぎたら次のカテゴリー前で中断(再実行で続きから)")

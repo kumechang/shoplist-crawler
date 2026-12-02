@@ -45,7 +45,7 @@ def unit_key(category_id: int, lo: int | None, hi: int | None) -> str:
 class Crawler:
     def __init__(self, conn, session, appid, *, sort="-score", page_size=api.PAGE_SIZE, delay=2.0,
                  deadline: float | None = None, recrawl_days: float | None = None,
-                 max_level: int | None = None, sleep=None, log=print):
+                 max_level: int | None = None, split_sorts: tuple[str, ...] = (), sleep=None, log=print):
         self.conn, self.session, self.appid = conn, session, appid
         self.sort, self.page_size, self.delay = sort, page_size, delay
         self.deadline, self.log = deadline, log
@@ -55,6 +55,8 @@ class Crawler:
         self.max_level = max_level  # これより深い価格帯は今回は見送る(次のパスで処理する)
         self.deferred = 0  # 今回のパスで見送った価格帯の数。0なら全部終わっている
         self.new_sellers = 0
+        self.split_sorts = tuple(split_sorts)  # 分割する範囲で、先頭1ページだけ追加で取る並び順(人気順以外の店舗も拾う)
+        self.split_bonus = 0  # 追加の並び順で増えた店舗数(効果の確認用)
         self.saturated = 0  # 同価格の商品が999件超で、並び順の違いで集めた価格帯の数
 
     def crawl(self, target: categories.Target) -> None:
@@ -102,8 +104,13 @@ class Crawler:
                 self.sleep(self.delay)
                 return
             if kids:
+                before = self.new_sellers
+                for s in self.split_sorts:  # 並び順を変えた先頭1ページ。人気順の外にいる店舗も拾う
+                    self.sleep(self.delay)
+                    self._fetch(target, lo, hi, s, first_page_only=True)
+                self.split_bonus += self.new_sellers - before
                 db.set_unit(self.conn, key, "split", total)
-                self.log(f"[{label}] 商品 {total} 件 → 価格帯に分割")
+                self.log(f"[{label}] 商品 {total} 件 → 価格帯に分割" + (f" (並び順追加で新規 {self.new_sellers - before})" if self.split_sorts else ""))
                 self.sleep(self.delay)
             else:
                 # 1円刻みでも999件を超える: 並び順を変えて取れるだけ取る

@@ -170,3 +170,15 @@ def test_cli_passes_visit_all_categories_before_going_deeper(tmp_path, monkeypat
     assert level1 and deeper
     assert max(level1) < min(deeper)  # 全カテゴリーの粗い価格帯が先
     assert {calls[i][0] for i in level1} == {1, 2}
+
+
+def test_split_sorts_adds_first_page_of_other_orders_on_split_ranges(monkeypatch, tmp_path):
+    # 1つの価格帯に 1500 商品。人気順の先頭50件には shop0..shop49 だけ、価格昇順の先頭50件には別の店舗が出る
+    items = [(n, f"a{n % 50}" if n < 50 else f"b{n}", 500 + (n % 200) if n < 50 else 100 + n % 300) for n in range(1500)]
+    conn, crawler, shop = run(monkeypatch, tmp_path, items, max_level=1, split_sorts=("+price", "-price"))
+    (tmp_path / "b").mkdir()
+    base_conn, base_crawler, _ = run(monkeypatch, tmp_path / "b", items, max_level=1)
+    got, base = ({r[0] for r in c.execute("SELECT seller_id FROM sellers")} for c in (conn, base_conn))
+    assert base < got  # 並び順を足すと、人気順だけのときより店舗が増える
+    assert crawler.split_bonus == len(got) - len(base) > 0
+    assert base_crawler.split_bonus == 0
