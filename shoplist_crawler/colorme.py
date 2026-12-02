@@ -243,3 +243,22 @@ def to_sample_row(host: str, seller: dict) -> dict:
     })
     del row["カテゴリー"]
     return row
+
+
+def value_shapes(html: str, labels: list[str]) -> list[str]:
+    """診断用: 指定した項目名ごとに、値の行が「どんな種類か」だけを返す(住所・電話・メールの有無と文字数。値は出さない)。"""
+    lines = _text(html)
+    label_set = set(labels)
+    out = [f"  [形] mailto: {len(re.findall(r'mailto:', html))}か所 / cfemail(メール保護): {len(re.findall(r'cfemail|email-protection', html))}か所"]
+    for i, ln in enumerate(lines):
+        if ln.lstrip(_BULLETS) not in label_set:
+            continue
+        kinds = []
+        for v in lines[i + 1:i + 7]:
+            if v.lstrip(_BULLETS) in label_set:
+                break
+            flags = [name for name, rx in (("〒", r"〒|\d{3}-\d{4}"), ("電話", r"0\d{1,3}-?\d{2,4}-?\d{3,4}"), ("メール", r"[\w.+-]+@[\w-]+\.[\w.]+"),
+                                           ("開示", r"開示|請求"), ("都道府県", r"[都道府県]")) if re.search(rx, v)]
+            kinds.append(f"<{len(v)}文字{'+' + '+'.join(flags) if flags else ''}>")
+        out.append(f"  [{ln.lstrip(_BULLETS)}] " + (" ".join(kinds) if kinds else "(値なし)"))
+    return out

@@ -413,6 +413,8 @@ def cmd_site_diagnose(args) -> int:
             print(f"{path}: HTTP {r.status_code} {len(r.text)}文字{'(別ホストに移動)' if r.url.split('/')[2] != host else ''}")
             if r.status_code == 200:
                 print("  " + probe.structure(r.text).replace("\n", "\n  "))
+                if args.shape_labels:
+                    print("\n".join(colorme.value_shapes(r.text, [x for x in re.split(r"[,\s]+", args.shape_labels) if x])))
     return 0
 
 
@@ -674,6 +676,7 @@ def build_parser() -> argparse.ArgumentParser:
     sdg.add_argument("--hosts", required=True, help="調べるホスト(空白かカンマ区切り)")
     sdg.add_argument("--paths", default="/", help="確認するパス(空白かカンマ区切り。例: '/tokushoho /about')")
     sdg.add_argument("--delay", type=float, default=3.0, help="リクエスト間隔(秒) (default: 3)")
+    sdg.add_argument("--shape-labels", default="", help="これらの項目名(カンマ区切り)の値が、どんな種類か(住所・電話・メール・文字数)を表示する。値は出さない")
     sdg.set_defaults(func=cmd_site_diagnose)
 
     cdg = sub.add_parser("colorme-diagnose", help="カラーミーショップの店舗情報ページの書式を、数店だけ調べる(診断用。項目名だけ表示)")
