@@ -149,6 +149,7 @@ def cmd_add_ids(args) -> int:
     return 0
 
 
+MAX_CONSECUTIVE_ERRORS_INDEX = 8  # Common Crawl の索引が、続けて失敗したら止める
 MAX_CONSECUTIVE_ERRORS = 20
 
 
@@ -276,7 +277,7 @@ def cmd_colorme_discover(args) -> int:
         return 3 if e.status in (403, 429, 503) else 1
     crawls = crawls[: args.crawls]
     print(f"対象のクロール {len(crawls)} 件: " + ", ".join(c for c, _ in crawls))
-    new_total, requests_made = 0, 0
+    new_total, requests_made, failed_pages, consecutive_failures = 0, 0, 0, 0
     for crawl_id, cdx_api in crawls:
         try:
             pages_key = colorme.unit(crawl_id, "pages")
@@ -295,7 +296,21 @@ def cmd_colorme_discover(args) -> int:
                     print(f"時間切れのため中断します(進捗は保存済み)。今回の新規ホスト {new_total} 件 / 索引へのアクセス {requests_made} 回")
                     print(db.counts(conn))
                     return 0
-                hosts = colorme.hosts_of(colorme.fetch_page(session, cdx_api, page))
+                try:
+                    hosts = colorme.hosts_of(colorme.fetch_page(session, cdx_api, page))
+                except colorme.IndexError_ as e:
+                    if e.status in (403, 429, 503):  # アクセス制限の可能性 → 叩き続けずに止める
+                        raise
+                    # 500/502/504 や通信エラー: そのページだけ飛ばす(完了にしない=次の実行でやり直す)。続くようなら止める
+                    failed_pages += 1
+                    consecutive_failures += 1
+                    print(f"{crawl_id}: {page + 1}ページ目を取得できませんでした({e})。飛ばします(次の実行でやり直し)", file=sys.stderr, flush=True)
+                    if consecutive_failures >= MAX_CONSECUTIVE_ERRORS_INDEX:
+                        print(f"索引のエラーが{consecutive_failures}ページ続いたため中断します(進捗は保存済み)", file=sys.stderr)
+                        return 1
+                    time.sleep(args.delay)
+                    continue
+                consecutive_failures = 0
                 requests_made += 1
                 new = db.add_ids(conn, [(h, "") for h in sorted(hosts)])
                 db.set_unit(conn, colorme.unit(crawl_id, page), "done", len(hosts))
@@ -308,6 +323,10 @@ def cmd_colorme_discover(args) -> int:
         except colorme.IndexError_ as e:
             print(f"{crawl_id}: エラー: {e}(進捗は保存済み。後で再実行すると続きから)", file=sys.stderr)
             return 3 if e.status in (403, 429, 503) else 1
+    if failed_pages:
+        print(f"{failed_pages} ページを取得できませんでした(次の実行でやり直します)。今回の新規ホスト {new_total} 件")
+        print(db.counts(conn))
+        return 0
     if args.done_file:
         with open(args.done_file, "w", encoding="utf-8") as f:
             f.write("done\n")

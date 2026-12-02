@@ -102,7 +102,7 @@ def _sleep(seconds: float) -> None:
 
 def _get(session, url, params=None, allow_404=False):
     try:
-        resp = get_with_retry(session, url, params=params, retries=4, backoff=5.0, max_wait=120.0, timeout=TIMEOUT, sleep=_sleep)
+        resp = get_with_retry(session, url, params=params, retries=5, backoff=5.0, max_wait=120.0, timeout=TIMEOUT, sleep=_sleep)
     except requests.RequestException as e:
         raise IndexError_(f"通信エラー: {type(e).__name__}") from e
     if resp.status_code == 404 and allow_404:
@@ -205,9 +205,11 @@ def parse_sk(html: str) -> dict | None:
 
 def fetch_info(session: requests.Session, host: str) -> FetchResult:
     try:
-        resp = get_with_retry(session, info_url(host), timeout=30.0)
+        resp = get_with_retry(session, info_url(host), timeout=30.0, sleep=_sleep)
     except requests.RequestException as e:
-        return FetchResult("error", error=f"{type(e).__name__}: {e}")
+        # 独自ドメインに移動した店舗の、証明書の不一致・ドメイン失効(名前が引けない)は、その店舗だけの問題。連続エラー(ブロックの疑い)に数えない
+        shop_only = isinstance(e, requests.exceptions.SSLError) or "NameResolutionError" in str(e) or "Failed to resolve" in str(e)
+        return FetchResult("error", error=f"{type(e).__name__}", layout=shop_only)
     if resp.status_code in (404, 410):
         return FetchResult("not_found")
     if resp.status_code != 200:

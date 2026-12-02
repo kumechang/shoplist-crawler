@@ -162,7 +162,7 @@ class OneShot:
         return self.resp
 
 
-def test_fetch_info_statuses_and_custom_domain():
+def test_fetch_info_statuses_and_custom_domain(fast):
     ok = colorme.fetch_info(OneShot(text=TABLE, url="https://shop.example.com/?mode=sk"), "sample.shop-pro.jp")
     assert ok.status == "ok" and ok.seller["finalHost"] == "shop.example.com"
     assert colorme.fetch_info(OneShot(text=TABLE), "sample.shop-pro.jp").seller.get("finalHost") is None
@@ -182,3 +182,47 @@ def test_fetch_and_export_with_site_colorme(monkeypatch, tmp_path, fast):
     assert cli.main(["--db", path, "export", "--site", "colorme", "--out", str(out)]) == 0
     text = out.read_text(encoding="utf-8-sig")
     assert "株式会社サンプル商事" in text and "https://sample.shop-pro.jp/?mode=sk" in text
+
+
+class FlakyIndex(FakeIndex):
+    """ページ1が 504(時間切れ)になる索引。"""
+
+    def get(self, url, params=None, timeout=None):
+        p = params or {}
+        if p.get("page") == "1":
+            self.calls.append((url, dict(p)))
+            return FakeResponse(status_code=504, text="Gateway Time-out")
+        return super().get(url, params, timeout)
+
+
+def test_discover_skips_a_failing_page_and_retries_it_next_time(monkeypatch, tmp_path, fast, capsys):
+    rc, conn = run(monkeypatch, tmp_path, FlakyIndex(), "--crawls", "1", "--done-file", str(tmp_path / "done"))
+    assert rc == 0
+    ids = {r[0] for r in conn.execute("SELECT seller_id FROM sellers")}
+    assert "shop0a.shop-pro.jp" in ids and "shop2a.shop-pro.jp" in ids and "shop1a.shop-pro.jp" not in ids  # ページ0・2は取れた
+    assert db.unit_state(conn, colorme.unit("CC-MAIN-2026-33", 1)) is None  # 失敗したページは、完了にしない
+    assert not (tmp_path / "done").exists()  # 取りこぼしがあるので「完了」にしない
+    conn.close()
+    rc, conn = run(monkeypatch, tmp_path, FakeIndex(), "--crawls", "1", "--done-file", str(tmp_path / "done"))
+    assert rc == 0 and (tmp_path / "done").exists()
+    assert "shop1a.shop-pro.jp" in {r[0] for r in conn.execute("SELECT seller_id FROM sellers")}
+
+
+class Boom:
+    headers = {}
+
+    def __init__(self, exc):
+        self.exc = exc
+
+    def get(self, url, params=None, timeout=None):
+        raise self.exc
+
+
+def test_fetch_info_dead_custom_domain_is_not_counted_as_blocking(fast):
+    import requests
+    ssl = colorme.fetch_info(Boom(requests.exceptions.SSLError("certificate verify failed")), "x.shop-pro.jp")
+    assert ssl.status == "error" and ssl.layout
+    dns = colorme.fetch_info(Boom(requests.exceptions.ConnectionError("Failed to resolve 'x.example.com'")), "x.shop-pro.jp")
+    assert dns.layout
+    other = colorme.fetch_info(Boom(requests.exceptions.ConnectTimeout("timed out")), "x.shop-pro.jp")
+    assert other.status == "error" and not other.layout
