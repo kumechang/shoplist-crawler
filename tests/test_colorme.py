@@ -291,7 +291,7 @@ def test_value_shapes_prints_kinds_not_values():
     html = ("<h3>事業者の名称</h3><p>山田 太郎</p><h3>事業者の所在地</h3><p>〒100-0001</p><p>東京都千代田区千代田1-1</p>"
             "<h3>事業者の連絡先</h3><p>メール: info@example.com 電話 03-1111-2222</p><h3>返品について</h3><p>x</p>")
     out = "\n".join(colorme.value_shapes(html, ["事業者の名称", "事業者の所在地", "事業者の連絡先", "返品について"]))
-    assert "[事業者の所在地] <8文字+〒> <11文字+都道府県>" in out
+    assert "[事業者の所在地] <9文字+〒> <13文字+都道府県>" in out
     assert "電話" in out and "メール" in out
     for secret in ("山田", "千代田", "example", "1111"):
         assert secret not in out
