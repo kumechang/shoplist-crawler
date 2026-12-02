@@ -93,7 +93,13 @@ jobs:
         continue-on-error: true
         timeout-minutes: 110
         run: |
-          shoplist --db wix.db wix-discover --crawls "$CRAWLS" --max-minutes "$COLLECT_MINUTES" --done-file discover.done
+          rc=0
+          shoplist --db wix.db wix-discover --crawls "$CRAWLS" --max-minutes "$COLLECT_MINUTES" --done-file discover.done || rc=$?
+          if [ "$rc" -eq 1 ]; then
+            # 索引の一時的なエラー(接続エラー・HTTP 400/5xx)での中断。集めた分は保存済みなので、連続実行は続ける(待ってから次の実行)
+            echo "index_errors=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::索引のエラーで中断しました(次の実行でやり直します)"
+          elif [ "$rc" -ne 0 ]; then exit "$rc"; fi
 
       # ② 新店舗の情報取得(3秒おき)。INTで打ち切っても取得済み分は保存済みで、次回は続きから
       - name: "② Fetch info of new shops"
@@ -199,12 +205,15 @@ jobs:
           && steps.upload.outcome == 'success'
           && steps.fetch.outcome != 'failure'
           && steps.discover.outcome != 'failure' }}
+        env:
+          INDEX_ERRORS: ${{ steps.discover.outputs.index_errors }}
         run: |
           pending=$(shoplist --db wix.db pending-count)
           if [ -f discover.done ]; then discovery="完了"; else discovery="継続中"; fi
           if [ "$pending" -gt 0 ] || [ "$discovery" != "完了" ]; then
             msg="未取得 ${pending} 件 / ホスト一覧づくり ${discovery} → 次の実行を起動します"
             echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$INDEX_ERRORS" = "true" ]; then echo "索引のエラーが続いているので、10分待ちます"; sleep 600; fi
             gh workflow run wix.yml --ref "$GITHUB_REF_NAME" -f chain=true -f crawls="$CRAWLS" \
               -f collect_minutes="$COLLECT_MINUTES" -f limit="$LIMIT" -f refresh_limit="$REFRESH_LIMIT" -f refresh_days="$REFRESH_DAYS"
           else
