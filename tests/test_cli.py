@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from shoplist_crawler import cli, db, info, partition
@@ -191,3 +193,25 @@ def test_collect_categories_root_id_all_lists_every_top_level_category(tmp_path,
     assert "対象カテゴリ 2 件 (root=all" in out and "11\t3\tバッグ" in out and "211\t3\t牛肉" in out
     assert cli.main(["--db", str(tmp_path / "t.db"), "collect-categories", "--appid", "X", "--delay", "0", "--root-id", "2498", "--list-only"]) == 0
     assert "対象カテゴリ 1 件 (root=2498" in capsys.readouterr().out
+
+
+def test_collect_categories_max_pass_stops_coarse_and_writes_done(tmp_path, monkeypatch, capsys):
+    from shoplist_crawler import partition
+    dbp, done = str(tmp_path / "s.db"), str(tmp_path / "done")
+    seen_levels = []
+
+    class Fake:
+        def __init__(self, *a, **k):
+            self.new_sellers, self.saturated, self.deferred, self.max_level = 0, 0, 0, None
+
+        def crawl(self, t):
+            seen_levels.append(self.max_level)
+            self.deferred = 3 if self.max_level is not None else 0
+
+    monkeypatch.setattr(cli.partition, "Crawler", Fake)
+    monkeypatch.setattr(cli.categories, "resolve_targets", lambda *a, **k: [object()])
+    rc = cli.main(["--db", dbp, "collect-categories", "--appid", "X", "--delay", "0", "--max-pass", "2", "--done-file", done])
+    assert rc == 0
+    assert seen_levels == list(partition.PASS_LEVELS[:2])
+    assert os.path.exists(done)
+    assert "--max-pass" in capsys.readouterr().out

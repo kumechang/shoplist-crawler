@@ -33,6 +33,10 @@ on:
         description: "この日数より古い検索の進捗は検索し直して、新店舗を見つける"
         type: string
         default: "30"
+      max_pass:
+        description: "価格帯の分割を何パスまで進めるか(1〜7、0=最後まで)。空ならリポジトリ変数 YAHOO_MAX_PASS、それも無ければ 2(1周目は粗く、メジャーな店舗を先に)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -57,6 +61,7 @@ jobs:
       REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
       REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
       RECRAWL_DAYS: ${{ inputs.recrawl_days || '30' }}
+      MAX_PASS: ${{ inputs.max_pass || vars.YAHOO_MAX_PASS || '2' }}
       # 以前の実行が引き継いでくる 13457(ファッションだけ)は、「すべて」として扱う(移行のための措置)。
       # ファッションだけにしたいときは、ローカルで shoplist collect-categories --root-id 13457 を使う
       ROOT_ID: ${{ (inputs.root_id == '13457' && 'all') || inputs.root_id || 'all' }}
@@ -118,7 +123,7 @@ jobs:
           [ "$budget" -gt "$COLLECT_MINUTES" ] && budget=$COLLECT_MINUTES
           [ "$budget" -lt 5 ] && budget=5
           echo "発見に使う時間: ${budget}分"
-          shoplist collect-categories --root-id "$ROOT_ID" --recrawl-days "$RECRAWL_DAYS" --max-minutes "$budget" --done-file discover.done
+          shoplist collect-categories --root-id "$ROOT_ID" --recrawl-days "$RECRAWL_DAYS" --max-pass "$MAX_PASS" --max-minutes "$budget" --done-file discover.done
 
       - name: Export, encrypt
         if: always() && hashFiles('shops.db') != ''
@@ -162,7 +167,7 @@ jobs:
             echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
             gh workflow run crawl.yml --ref "$GITHUB_REF_NAME" -f chain=true \
               -f root_id="$ROOT_ID" -f collect_minutes="$COLLECT_MINUTES" -f limit="$LIMIT" \
-              -f refresh_limit="$REFRESH_LIMIT" -f refresh_days="$REFRESH_DAYS" -f recrawl_days="$RECRAWL_DAYS"
+              -f refresh_limit="$REFRESH_LIMIT" -f refresh_days="$REFRESH_DAYS" -f recrawl_days="$RECRAWL_DAYS" -f max_pass="$MAX_PASS"
           else
             msg="やることが残っていないので、次の実行は起動しません"
             echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"

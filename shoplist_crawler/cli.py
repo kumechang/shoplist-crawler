@@ -93,7 +93,8 @@ def cmd_collect_categories(args) -> int:
         deadline=deadline, recrawl_days=args.recrawl_days or None, log=lambda m: print(m, flush=True),
     )
     try:
-        for n, level in enumerate(partition.PASS_LEVELS, 1):
+        levels = partition.PASS_LEVELS[: args.max_pass] if args.max_pass else partition.PASS_LEVELS
+        for n, level in enumerate(levels, 1):
             crawler.max_level, crawler.deferred = level, 0
             scope = "無制限(最後まで)" if level is None else f"{level}段階目まで"
             print(f"=== パス {n}/{len(partition.PASS_LEVELS)}: 価格帯の分割は{scope} ===", flush=True)
@@ -115,7 +116,11 @@ def cmd_collect_categories(args) -> int:
     if args.done_file:
         with open(args.done_file, "w", encoding="utf-8") as f:
             f.write("done\n")
-    print(f"全カテゴリの検索が完了しました。今回の新規店舗 {crawler.new_sellers} 件 (同価格の商品が多く並び順で補った価格帯: {crawler.saturated})")
+    if len(levels) < len(partition.PASS_LEVELS) and crawler.deferred:
+        print(f"パス{len(levels)}までの検索が完了しました(--max-pass {args.max_pass})。細かい価格帯 {crawler.deferred} 件は見送り。"
+              f"今回の新規店舗 {crawler.new_sellers} 件。細かく取るときは --max-pass を増やす(0=最後まで)")
+    else:
+        print(f"全カテゴリの検索が完了しました。今回の新規店舗 {crawler.new_sellers} 件 (同価格の商品が多く並び順で補った価格帯: {crawler.saturated})")
     print(db.counts(conn))
     return 0
 
@@ -663,6 +668,8 @@ def build_parser() -> argparse.ArgumentParser:
     cc.add_argument("--estimate", action="store_true", help="各カテゴリーの商品件数を調べて、必要な時間を見積もるだけ")
     cc.add_argument("--recrawl-days", type=float, default=30,
                     help="この日数より古い検索の進捗は検索し直して、新しい店舗を見つける (default: 30, 0=やり直さない)")
+    cc.add_argument("--max-pass", type=int, default=0,
+                    help=f"価格帯の分割を何パスまで進めるか(1〜{len(partition.PASS_LEVELS)})。0=最後まで。粗く取り切ったら発見完了とする (default: 0)")
     cc.add_argument("--max-minutes", type=float, help="この時間を過ぎたら次のカテゴリー前で中断(再実行で続きから)")
     cc.add_argument("--done-file", help="全カテゴリの検索が最後まで終わったときだけ、このファイルを作る(連続実行の判断用)")
     cc.add_argument("--list-only", action="store_true", help="対象カテゴリーを表示するだけ(商品検索はしない)")
