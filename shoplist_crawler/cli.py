@@ -415,6 +415,7 @@ def cmd_site_diagnose(args) -> int:
                 print("  " + probe.structure(r.text).replace("\n", "\n  "))
                 if args.shape_labels:
                     print("\n".join(colorme.value_shapes(r.text, [x for x in re.split(r"[,\s]+", args.shape_labels) if x])))
+                    print("\n".join(colorme.section_shapes(r.text)))
     return 0
 
 

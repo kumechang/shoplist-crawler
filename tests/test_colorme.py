@@ -295,3 +295,14 @@ def test_value_shapes_prints_kinds_not_values():
     assert "電話" in out and "メール" in out
     for secret in ("山田", "千代田", "example", "1111"):
         assert secret not in out
+
+
+def test_section_shapes_never_prints_values():
+    html = ("<html><head><title>サンプル堂 | BASE</title></head><body><h2>特定商取引法に基づく表記</h2>"
+            "<h3>事業者の名称</h3><p>山田 太郎</p><h3>事業者の所在地</h3><p>〒100-0001</p><p>東京都千代田区千代田1-1</p>"
+            "<h3>事業者の連絡先</h3><p>03-1111-2222</p></body></html>")
+    out = "\n".join(colorme.section_shapes(html))
+    assert "[事業者の名称]" in out and "<9文字+〒>" in out
+    assert "title: 10文字" in out and "「|」1か所" in out
+    for secret in ("山田", "千代田", "サンプル", "1111"):
+        assert secret not in out

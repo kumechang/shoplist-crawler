@@ -262,3 +262,26 @@ def value_shapes(html: str, labels: list[str]) -> list[str]:
             kinds.append(f"<{len(v)}文字{'+' + '+'.join(flags) if flags else ''}>")
         out.append(f"  [{ln.lstrip(_BULLETS)}] " + (" ".join(kinds) if kinds else "(値なし)"))
     return out
+
+
+def section_shapes(html: str, start_label: str = "特定商取引法に基づく表記", count: int = 34) -> list[str]:
+    """診断用: start_label の行から count 行を、順に「形」で返す(既知の項目名はそのまま、それ以外は種類と文字数だけ。値は出さない)。
+    あわせて、ストア名の取り方の手がかり(title / og:site_name の形)も返す。"""
+    lines = _text(html)
+    known = {"会社名", "事業者の名称", "事業者の所在地", "事業者の連絡先", "営業時間・ショップ情報など", "販売価格", "代金の支払方法・時期", "商品のお届け時期", "返品について", start_label}
+    title = re.search(r"<title[^>]*>(.*?)</title>", html, re.S | re.I)
+    og = re.search(r'<meta[^>]+property="og:site_name"[^>]+content="([^"]*)"', html, re.I) or re.search(r'<meta[^>]+content="([^"]*)"[^>]+property="og:site_name"', html, re.I)
+    t = htmlmod.unescape(title.group(1)).strip() if title else ""
+    out = [f"  [ストア名の手がかり] title: {len(t)}文字 / 区切り「|」{t.count('|')}か所「-」{t.count(' - ')}か所 / og:site_name: {'あり' + str(len(og.group(1))) + '文字' if og else 'なし'}"]
+    start = next((i for i, ln in enumerate(lines) if ln.lstrip(_BULLETS) == start_label), None)
+    if start is None:
+        return out + ["  (見出しがありません)"]
+    for k, ln in enumerate(lines[start:start + count]):
+        key = ln.lstrip(_BULLETS)
+        if key in known:
+            out.append(f"  +{k}: [{key}]")
+            continue
+        flags = [name for name, rx in (("〒", r"〒|^\d{3}-\d{4}$"), ("電話", r"0\d{1,3}-\d{2,4}-\d{3,4}"), ("メール", r"[\w.+-]+@[\w-]+\.[\w.]+|\[email"),
+                                       ("都道府県", r"[都道府県]"), ("開示", r"開示|請求")) if re.search(rx, ln)]
+        out.append(f"  +{k}: <{len(ln)}文字{'+' + '+'.join(flags) if flags else ''}>")
+    return out
