@@ -367,14 +367,15 @@ def cmd_cc_pages(args) -> int:
     except (colorme.IndexError_, IndexError) as e:
         print(f"エラー: クロールの一覧を取得できません: {e}", file=sys.stderr)
         return 1
-    print(f"クロール: {crawl_id}")
+    print(f"クロール: {crawl_id}" + (f" / 追加の条件: {args.filter}" if args.filter else ""))
+    extra = {"filter": args.filter} if args.filter else None
     for pat in [p for p in re.split(r"[\s,]+", args.patterns) if p]:
         time.sleep(args.delay)
         try:
-            pages = colorme.num_pages(session, cdx_api, pat)
+            pages = colorme.num_pages(session, cdx_api, pat, extra)
             hosts = set()
             if pages:  # 1ページだけ見て、ホスト名の例を出す(ホスト名は、公開されている店舗のURLの一部)
-                hosts = {urlsplit(u).hostname or "" for u in colorme.fetch_page(session, cdx_api, 0, pat)}
+                hosts = {urlsplit(u).hostname or "" for u in colorme.fetch_page(session, cdx_api, 0, pat, extra)}
         except colorme.IndexError_ as e:
             print(f"{pat}: エラー {e}")
             continue
@@ -680,6 +681,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     ccp = sub.add_parser("cc-pages", help="Common Crawl の最新クロールで、各パターンに合うURLが索引に何ページあるかを調べる")
     ccp.add_argument("--patterns", required=True, help="パターン(空白かカンマ区切り。例: '*.thebase.in *.base.shop')")
+    ccp.add_argument("--filter", default="", help="索引への追加の条件(例: '~languages:jpn')")
     ccp.add_argument("--delay", type=float, default=colorme.DEFAULT_DELAY)
     ccp.set_defaults(func=cmd_cc_pages)
 

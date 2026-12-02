@@ -79,9 +79,9 @@ def list_crawls(session: requests.Session) -> list[tuple[str, str]]:
     return sorted(crawls, key=lambda c: c[0], reverse=True)  # CC-MAIN-2026-33 のように、IDの文字順が新しい順
 
 
-def num_pages(session: requests.Session, cdx_api: str, pattern: str = PATTERN) -> int:
-    """このクロールの索引で、パターンに合う結果が何ページあるか(無ければ 0)。"""
-    resp = _get(session, cdx_api, {"url": pattern, "showNumPages": "true", "output": "json"}, allow_404=True)
+def num_pages(session: requests.Session, cdx_api: str, pattern: str = PATTERN, extra: dict | None = None) -> int:
+    """このクロールの索引で、パターンに合う結果が何ページあるか(無ければ 0)。extra は、索引への追加の条件(例: filter)。"""
+    resp = _get(session, cdx_api, {"url": pattern, "showNumPages": "true", "output": "json", **(extra or {})}, allow_404=True)
     if resp is None:
         return 0
     try:
@@ -90,9 +90,9 @@ def num_pages(session: requests.Session, cdx_api: str, pattern: str = PATTERN) -
         raise IndexError_("ページ数を読めません") from e
 
 
-def fetch_page(session: requests.Session, cdx_api: str, page: int, pattern: str = PATTERN) -> list[str]:
+def fetch_page(session: requests.Session, cdx_api: str, page: int, pattern: str = PATTERN, extra: dict | None = None) -> list[str]:
     """索引の1ページぶんの URL。"""
-    resp = _get(session, cdx_api, {"url": pattern, "output": "json", "fl": "url", "page": str(page)}, allow_404=True)
+    resp = _get(session, cdx_api, {"url": pattern, "output": "json", "fl": "url", "page": str(page), **(extra or {})}, allow_404=True)
     return parse_urls(resp.text) if resp is not None else []
 
 

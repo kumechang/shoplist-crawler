@@ -9,6 +9,10 @@ on:
         description: "パターン(空白区切り。例: *.thebase.in *.base.shop)"
         type: string
         required: true
+      filter:
+        description: "索引への追加の条件(例: ~languages:jpn)。空なら、なし"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -24,6 +28,7 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install .
-      - run: shoplist cc-pages --patterns "$PATTERNS"
+      - run: shoplist cc-pages --patterns "$PATTERNS" --filter "$FILTER"
         env:
           PATTERNS: ${{ inputs.patterns }}
+          FILTER: ${{ inputs.filter }}
