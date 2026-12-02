@@ -373,6 +373,49 @@ def cmd_cc_pages(args) -> int:
     return 0
 
 
+def cmd_site_diagnose(args) -> int:
+    """店舗サイトの「特定商取引法」ページの場所と書式を、数店だけ調べる(診断用。値は出さず、項目名とリンク先だけ)。"""
+    hosts = [h for h in re.split(r"[\s,]+", args.hosts) if h]
+    paths = [x for x in re.split(r"[\s,]+", args.paths) if x]
+    session = new_session()
+
+    def get(url):
+        time.sleep(args.delay * (1 + random.random() * 0.5))
+        try:
+            return session.get(url, timeout=30, allow_redirects=True)
+        except requests.RequestException as e:
+            print(f"  通信エラー {type(e).__name__}")
+            return None
+
+    for n, host in enumerate(hosts, 1):
+        print(f"=== ホスト{n}: {host.split('.', 1)[1]} 系 ===")
+        if n == 1:
+            r = get(f"https://{host}/robots.txt")
+            if r is not None:
+                print(f"robots.txt: HTTP {r.status_code}")
+                if r.status_code == 200:
+                    print("\n".join("  " + ln for ln in r.text.splitlines()[:40]))
+        top = get(f"https://{host}/")
+        if top is not None:
+            print(f"トップ: HTTP {top.status_code} {len(top.text)}文字 / 最終ホスト {'同じ' if top.url.split('/')[2] == host else '別(移動)'}")
+            seen = set()
+            for m in re.finditer(r'<a\b[^>]*href="([^"#]*)"[^>]*>(.*?)</a>', top.text, re.S | re.I):
+                text = re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", m.group(2)))
+                if re.search(r"特定商取引|特商法|tokushoho|specified", text + m.group(1), re.I):
+                    href = re.sub(r"^https?://[^/]+", "", m.group(1)).split("?")[0] or "/"
+                    if href not in seen:
+                        seen.add(href)
+                        print(f"  リンク「{text[:20]}」→ {href}")
+        for path in paths:
+            r = get(f"https://{host}{path}")
+            if r is None:
+                continue
+            print(f"{path}: HTTP {r.status_code} {len(r.text)}文字{'(別ホストに移動)' if r.url.split('/')[2] != host else ''}")
+            if r.status_code == 200:
+                print("  " + probe.structure(r.text).replace("\n", "\n  "))
+    return 0
+
+
 def cmd_colorme_diagnose(args) -> int:
     """カラーミーショップの店舗情報ページの書式を、数店だけ調べる(診断用。値は出さず、項目名だけ)。"""
     conn = db.connect(args.db)
@@ -626,6 +669,12 @@ def build_parser() -> argparse.ArgumentParser:
     ccp.add_argument("--patterns", required=True, help="パターン(空白かカンマ区切り。例: '*.thebase.in *.base.shop')")
     ccp.add_argument("--delay", type=float, default=colorme.DEFAULT_DELAY)
     ccp.set_defaults(func=cmd_cc_pages)
+
+    sdg = sub.add_parser("site-diagnose", help="店舗サイトの特定商取引法ページの場所と書式を、数店だけ調べる(診断用。項目名とリンク先だけ表示)")
+    sdg.add_argument("--hosts", required=True, help="調べるホスト(空白かカンマ区切り)")
+    sdg.add_argument("--paths", default="/", help="確認するパス(空白かカンマ区切り。例: '/tokushoho /about')")
+    sdg.add_argument("--delay", type=float, default=3.0, help="リクエスト間隔(秒) (default: 3)")
+    sdg.set_defaults(func=cmd_site_diagnose)
 
     cdg = sub.add_parser("colorme-diagnose", help="カラーミーショップの店舗情報ページの書式を、数店だけ調べる(診断用。項目名だけ表示)")
     cdg.add_argument("--limit", type=int, default=10, help="調べる店舗数 (default: 10)")

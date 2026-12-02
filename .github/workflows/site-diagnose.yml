@@ -1,0 +1,35 @@
+name: site-diagnose
+
+# 店舗サイトの「特定商取引法」ページの場所と書式を、数店だけ調べる(手動実行のみ・診断用)。
+# 各ホストに、トップページ1回と、指定したパスを1回ずつ、3秒おきにアクセスする。
+# 出力は、robots.txt の内容、特商法へのリンク先、ページの項目名(th/dt/見出し)だけ。値(会社名・住所・氏名・電話・メール)は出さない。
+on:
+  workflow_dispatch:
+    inputs:
+      hosts:
+        description: "調べるホスト(空白区切り)"
+        type: string
+        required: true
+      paths:
+        description: "確認するパス(空白区切り。例: /tokushoho /about)"
+        type: string
+        default: "/"
+
+permissions:
+  contents: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - run: shoplist site-diagnose --hosts "$HOSTS" --paths "$PATHS"
+        env:
+          HOSTS: ${{ inputs.hosts }}
+          PATHS: ${{ inputs.paths }}
