@@ -199,6 +199,8 @@ def _site(args):
         return aupay.fetch_kmem, aupay.DEFAULT_DELAY, aupay.to_sample_row
     if site == "colorme":
         return colorme.fetch_info, colorme.DEFAULT_DELAY_FETCH, colorme.to_sample_row
+    if site == "base":
+        return base.fetch_info, base.DEFAULT_DELAY_FETCH, base.to_sample_row
     return None, 2.0, None
 
 
@@ -650,7 +652,7 @@ def build_parser() -> argparse.ArgumentParser:
     ad.set_defaults(func=cmd_anamall_discover)
 
     fr = sub.add_parser("fill-rate", help="CSVの列ごとに、埋まっている店舗の数を表示する(値は出さない)")
-    fr.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme"), default="yahoo", help="対象のモール (default: yahoo)")
+    fr.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base"), default="yahoo", help="対象のモール (default: yahoo)")
     fr.add_argument("--missing", action="append", help="この列が空の店舗のコードも表示する(複数指定可)")
     fr.set_defaults(func=cmd_fill_rate)
 
@@ -700,16 +702,16 @@ def build_parser() -> argparse.ArgumentParser:
     a.set_defaults(func=cmd_add_ids)
 
     f = sub.add_parser("fetch", help="未取得の店舗の会社概要ページを取得する")
-    f.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme"), default="yahoo", help="取得先のモール (default: yahoo)")
-    f.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒)")
+    f.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base"), default="yahoo", help="取得先のモール (default: yahoo)")
+    f.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒 / base=3秒)")
     f.add_argument("--limit", type=int, help="今回取得する最大件数")
     f.add_argument("--retry-errors", action="store_true", help="前回エラーだった店舗も再取得")
     f.set_defaults(func=cmd_fetch)
 
     r = sub.add_parser("refresh", help="取得から日数が経った店舗を取り直して、変更・閉店を記録する")
     r.add_argument("--older-than-days", type=float, default=30, help="取得からこの日数が経った店舗が対象 (default: 30)")
-    r.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme"), default="yahoo", help="取得先のモール (default: yahoo)")
-    r.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒)")
+    r.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base"), default="yahoo", help="取得先のモール (default: yahoo)")
+    r.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒 / base=3秒)")
     r.add_argument("--limit", type=int, help="今回チェックする最大件数")
     r.set_defaults(func=cmd_refresh)
 
@@ -723,7 +725,7 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--out", default="shops.csv")
     e.add_argument("--format", choices=("sample", "full"), default="sample",
                    help="sample=指定の列(店舗×カテゴリーごとに1行) / full=全項目(1店舗1行)")
-    e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme"), default="yahoo", help="CSVを作るモール (default: yahoo)")
+    e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base"), default="yahoo", help="CSVを作るモール (default: yahoo)")
     e.add_argument("--include-closed", action="store_true", help="閉店・削除を検出した店舗(最後に取れた内容)も出力に含める")
     e.set_defaults(func=cmd_export)
 

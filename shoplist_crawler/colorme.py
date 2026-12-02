@@ -204,9 +204,10 @@ def parse_sk(html: str) -> dict | None:
     return {k: v for k, v in out.items() if v}
 
 
-def fetch_info(session: requests.Session, host: str) -> FetchResult:
+def fetch_page_info(session: requests.Session, host: str, url: str, parse) -> FetchResult:
+    """店舗の「特定商取引法」ページを1回取得して parse(html) にかける。カラーミーショップ・BASE で共通。"""
     try:
-        resp = get_with_retry(session, info_url(host), timeout=30.0, sleep=_sleep)
+        resp = get_with_retry(session, url, timeout=30.0, sleep=_sleep)
     except requests.RequestException as e:
         # 独自ドメインに移動した店舗の、証明書の不一致・ドメイン失効(名前が引けない)は、その店舗だけの問題。連続エラー(ブロックの疑い)に数えない
         shop_only = isinstance(e, requests.exceptions.SSLError) or "NameResolutionError" in str(e) or "Failed to resolve" in str(e)
@@ -216,7 +217,7 @@ def fetch_info(session: requests.Session, host: str) -> FetchResult:
     if resp.status_code != 200:
         return FetchResult("error", error=f"HTTP {resp.status_code}")
     try:
-        seller = parse_sk(resp.text)
+        seller = parse(resp.text)
     except Exception as e:  # 1ページの変わった書式で、全体を止めない
         return FetchResult("error", error=f"解析に失敗: {type(e).__name__}", layout=True)
     if seller is None:
@@ -225,6 +226,10 @@ def fetch_info(session: requests.Session, host: str) -> FetchResult:
     if final_host and final_host != host:
         seller["finalHost"] = final_host  # 独自ドメインに移動している店舗
     return FetchResult("ok", seller=seller)
+
+
+def fetch_info(session: requests.Session, host: str) -> FetchResult:
+    return fetch_page_info(session, host, info_url(host), parse_sk)
 
 
 def to_sample_row(host: str, seller: dict) -> dict:
