@@ -1,0 +1,64 @@
+name: yahoo-s3-copy
+
+# 直近の crawl(Yahoo)の実行が保存した暗号化DBを復元して、CSVを作り、S3にアップロードする(手動実行のみ)。
+# 収集の実行とは独立して動き、DBは更新しない(復元したDBは、このジョブの中だけ)。
+# 通常は、crawl の各実行の最後にS3へ上がるので、このワークフローは「いますぐ上げたい」ときだけ使う。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write # AWS(S3)へのOIDC接続のため
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Restore the latest DB
+        run: scripts/restore_db.sh
+      - name: Build CSVs
+        run: |
+          shoplist status | tee -a "$GITHUB_STEP_SUMMARY"
+          shoplist export --out shops.csv
+          shoplist export --format full --include-closed --out shops_full.csv
+      - name: Check S3 settings
+        id: s3
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION_VAR: ${{ vars.AWS_REGION }}
+        run: |
+          if [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ]; then echo "ready=true" >> "$GITHUB_OUTPUT"
+          else echo "::error::S3の設定(変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET)が未設定です"; exit 1; fi
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Upload to S3
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          day=$(date -u +%Y%m%d)
+          for pair in "shops.csv:yahoo" "shops_full.csv:yahoo_full"; do
+            src="${pair%%:*}"; base="${pair##*:}"
+            for name in "${base}_${day}.csv" "${base}_latest.csv"; do
+              aws s3 cp "$src" "s3://${S3_BUCKET}/${prefix}/yahoo/${name}" \
+                --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+            done
+          done
+          msg="S3にアップロードしました: ${prefix}/yahoo/ の yahoo_latest.csv($(wc -l < shops.csv) 行)と yahoo_full_latest.csv($(wc -l < shops_full.csv) 行)"
+          echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
