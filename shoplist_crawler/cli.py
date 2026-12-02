@@ -306,6 +306,43 @@ def cmd_export(args) -> int:
     return 0
 
 
+def cmd_fill_rate(args) -> int:
+    """CSVの列ごとに、埋まっている店舗の数を表示する(値は出さない)。虫食い・変な値の把握用。"""
+    conn = db.connect(args.db)
+    rows = list(db.iter_sample_rows(conn, False, _site(args)[2]))
+    # 店舗ごとに1行にそろえる(カテゴリーで行が増えるため)
+    shops = {r["URL"]: r for r in rows}
+    n = len(shops)
+    if not n:
+        print("取得済みの店舗がありません")
+        return 0
+    cols = [h for h in info.SAMPLE_HEADERS if h not in ("URL", "カテゴリー")]
+    print(f"店舗数 {n}")
+    for h in cols:
+        filled = sum(1 for r in shops.values() if r.get(h))
+        print(f"  {h}: {filled}/{n} ({filled * 100 // n}%)")
+    # 変な値(値そのものは出さず、件数だけ)
+    phone = re.compile(r"\d{2,4}[-－ー]\d{2,4}[-－ー]\d{3,4}")
+    checks = {
+        "会社名が長すぎる(>40字)": lambda r: len(r["会社名（商号）"]) > 40,
+        "会社名に「〒」や数字の並びがある": lambda r: bool(re.search(r"〒|\d{3}-\d{4}", r["会社名（商号）"])),
+        "住所が短すぎる(<8字)": lambda r: bool(r["住所"]) and len(r["住所"]) < 8,
+        "住所に都道府県が無い": lambda r: bool(r["住所"]) and not re.search(r"[都道府県]", r["住所"]),
+        "代表者が長すぎる(>20字)": lambda r: len(r["代表者"]) > 20,
+        "代表者に「責任者」「株式会社」を含む": lambda r: bool(re.search(r"責任者|株式会社|有限会社", r["代表者"])),
+        "電話が電話番号の形でない": lambda r: bool(r["お問い合わせ電話番号"]) and not phone.fullmatch(r["お問い合わせ電話番号"]),
+        "メールが@を含まない": lambda r: bool(r["お問い合わせメールアドレス"]) and "@" not in r["お問い合わせメールアドレス"],
+    }
+    print("気になる値(件数):")
+    for label, fn in checks.items():
+        print(f"  {label}: {sum(1 for r in shops.values() if fn(r))}")
+    # 空欄の数ごとの店舗数
+    from collections import Counter
+    hist = Counter(sum(1 for h in cols if not r.get(h)) for r in shops.values())
+    print("空欄の列の数 → 店舗数: " + ", ".join(f"{k}列:{v}" for k, v in sorted(hist.items())))
+    return 0
+
+
 def cmd_sample(args) -> int:
     rows = db.sample_rows(db.connect(args.db), args.n)
     if not rows:
@@ -408,6 +445,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     ad = sub.add_parser("anamall-discover", help="ANA Mall のショップ一覧から店舗コードを集める(1リクエスト)")
     ad.set_defaults(func=cmd_anamall_discover)
+
+    fr = sub.add_parser("fill-rate", help="CSVの列ごとに、埋まっている店舗の数を表示する(値は出さない)")
+    fr.add_argument("--site", choices=("yahoo", "anamall", "aupay"), default="yahoo", help="対象のモール (default: yahoo)")
+    fr.set_defaults(func=cmd_fill_rate)
 
     adg = sub.add_parser("anamall-diagnose", help="読み取れなかった ANA Mall の店舗ガイドの書式を調べる(診断用。値は出さない)")
     adg.add_argument("--codes", required=True, help="店舗コード(空白かカンマ区切り)")

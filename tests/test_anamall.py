@@ -242,3 +242,19 @@ def test_parse_guide_company_name_without_label_before_colon_items():
 
 def test_parse_guide_prose_only_is_still_unreadable():
     assert anamall.parse_guide(_page("会社概要", "1.運営会社", "当店は株式会社サンプル商事が運営しています。")) is None
+
+
+def test_fill_rate_prints_counts_only(tmp_path, capsys):
+    from shoplist_crawler import cli, db
+    path = str(tmp_path / "a.db")
+    conn = db.connect(path)
+    db.add_ids(conn, [("0001", ""), ("0002", "")])
+    db.save_result(conn, "0001", "ok", {"businessKind": "株式会社ヒミツ商事", "companyPost": "100-0001", "companyAddress": "東京都千代田区1-1",
+                                         "companyPerson": "山田 太郎", "contactTel": "03-1111-2222"}, "")
+    db.save_result(conn, "0002", "ok", {"businessKind": "株式会社ナイショ"}, "")
+    conn.close()
+    assert cli.main(["--db", path, "fill-rate", "--site", "anamall"]) == 0
+    out = capsys.readouterr().out
+    assert "店舗数 2" in out and "住所: 1/2 (50%)" in out and "会社名（商号）: 2/2 (100%)" in out
+    for secret in ("ヒミツ", "ナイショ", "山田", "1111"):
+        assert secret not in out

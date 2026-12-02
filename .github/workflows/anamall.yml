@@ -88,6 +88,8 @@ jobs:
           scripts/crypt.sh enc anamall_changes.csv out/anamall_changes.csv.enc
           echo '### ANA Mall の進捗' >> "$GITHUB_STEP_SUMMARY"
           shoplist --db anamall.db status >> "$GITHUB_STEP_SUMMARY"
+          echo '### 列ごとの埋まり具合(件数のみ)' >> "$GITHUB_STEP_SUMMARY"
+          shoplist --db anamall.db fill-rate --site anamall | tee -a "$GITHUB_STEP_SUMMARY"
 
       # publicリポジトリのArtifactは誰でもダウンロードできるため、必ず暗号化したものだけを上げる
       - uses: actions/upload-artifact@v4
