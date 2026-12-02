@@ -1,0 +1,42 @@
+name: colorme-diagnose
+
+# カラーミーショップの店舗情報ページ(/?mode=sk)の書式を、数店だけ調べる(手動実行のみ・診断用)。
+# 集めたホスト一覧(colorme ワークフローのArtifact)から、均等に数店を選び、3秒おきに1回ずつアクセスする。
+# 出力は、robots.txt の内容と、ページの項目名(th/dt/見出し)だけ。値(会社名・住所・氏名・電話・メール)は出さない。
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "調べる店舗数"
+        type: string
+        default: "10"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      WORKFLOW_FILE: colorme.yml
+      ARTIFACT_NAME: colorme-data
+      ENC_FILE: colorme.db.enc
+      DB_FILE: colorme.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Restore the host list
+        run: scripts/restore_db.sh
+      - name: Diagnose
+        run: shoplist --db colorme.db colorme-diagnose --limit "$LIMIT"
+        env:
+          LIMIT: ${{ inputs.limit }}

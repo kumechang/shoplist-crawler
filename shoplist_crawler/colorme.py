@@ -110,6 +110,14 @@ def _get(session, url, params=None, allow_404=False):
     return resp
 
 
+SK_PATH = "/?mode=sk"  # 「特定商取引法に基づく表記」のページ
+ROBOTS_PATH = "/robots.txt"
+
+
+def info_url(host: str) -> str:
+    return f"https://{host}{SK_PATH}"
+
+
 def unit(crawl_id: str, page: int | str) -> str:
     return f"cc|{crawl_id}|{page}"
 

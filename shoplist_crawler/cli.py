@@ -314,6 +314,37 @@ def cmd_colorme_discover(args) -> int:
     return 0
 
 
+def cmd_colorme_diagnose(args) -> int:
+    """カラーミーショップの店舗情報ページの書式を、数店だけ調べる(診断用。値は出さず、項目名だけ)。"""
+    conn = db.connect(args.db)
+    hosts = [r[0] for r in conn.execute("SELECT seller_id FROM sellers ORDER BY seller_id")]
+    if not hosts:
+        print("ホストがありません")
+        return 1
+    step = max(1, len(hosts) // args.limit)
+    sample = hosts[::step][: args.limit]
+    session = new_session()
+    try:  # robots.txt を、先に1回だけ確認する(内容は、公開のルールなので、そのまま表示する)
+        r = session.get(f"https://{sample[0]}{colorme.ROBOTS_PATH}", timeout=30)
+        print(f"robots.txt: HTTP {r.status_code}")
+        if r.status_code == 200:
+            print("\n".join("  " + ln for ln in r.text.splitlines()[:40]))
+    except requests.RequestException as e:
+        print(f"robots.txt: 通信エラー {type(e).__name__}")
+    for n, host in enumerate(sample, 1):
+        time.sleep(args.delay * (1 + random.random() * 0.5))
+        try:
+            resp = session.get(colorme.info_url(host), timeout=30, allow_redirects=True)
+        except requests.RequestException as e:
+            print(f"[{n}/{len(sample)}] ホスト{n}: 通信エラー {type(e).__name__}")
+            continue
+        moved = "(別のホストに移動)" if resp.url.split("/")[2] != host else ""
+        print(f"[{n}/{len(sample)}] ホスト{n}: HTTP {resp.status_code} {len(resp.text)}文字{moved}")
+        if resp.status_code == 200:
+            print("  " + probe.structure(resp.text).replace("\n", "\n  "))
+    return 0
+
+
 def cmd_colorme_hosts(args) -> int:
     """集めたホスト名を、1行1ホストのテキストに書き出す。"""
     conn = db.connect(args.db)
@@ -524,6 +555,11 @@ def build_parser() -> argparse.ArgumentParser:
     cd.add_argument("--max-minutes", type=float, default=0, help="この時間(分)で中断する。進捗は保存され、再実行で続きから (0=無制限)")
     cd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル(連続実行の判断用)")
     cd.set_defaults(func=cmd_colorme_discover)
+
+    cdg = sub.add_parser("colorme-diagnose", help="カラーミーショップの店舗情報ページの書式を、数店だけ調べる(診断用。項目名だけ表示)")
+    cdg.add_argument("--limit", type=int, default=10, help="調べる店舗数 (default: 10)")
+    cdg.add_argument("--delay", type=float, default=3.0, help="リクエスト間隔(秒) (default: 3)")
+    cdg.set_defaults(func=cmd_colorme_diagnose)
 
     ch = sub.add_parser("colorme-hosts", help="集めたホスト名を、1行1ホストのテキストに書き出す")
     ch.add_argument("--out", default="colorme_hosts.txt")
