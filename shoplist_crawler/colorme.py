@@ -11,6 +11,7 @@ URL からホスト名だけを取り出して重複を除く。カラーミー�
 """
 from __future__ import annotations
 
+import html as htmlmod
 import json
 import re
 import time
@@ -19,6 +20,7 @@ from urllib.parse import urlsplit
 import requests
 
 from .http import get_with_retry
+from .info import FetchResult, SAMPLE_HEADERS, squash_japanese_spaces
 
 COLLINFO_URL = "https://index.commoncrawl.org/collinfo.json"
 PATTERN = "*.shop-pro.jp"
@@ -125,3 +127,116 @@ def unit(crawl_id: str, page: int | str) -> str:
 def hosts_of(urls) -> set[str]:
     return {h for h in map(host_of, urls) if h}
 
+
+
+# ---- 店舗ごとの情報(「特定商取引法に基づく表記」のページ) ----
+DEFAULT_DELAY_FETCH = 2.0  # robots.txt に Crawl-delay は無い(/cart/ だけが禁止)。Yahoo と同じ2秒
+_BULLETS = "・●■◆□○▼▽※ \t\u3000"
+
+# ページの項目名。表(th/td)・定義リスト(dt/dd)・見出し(h3)+本文のどの書式でも、項目名は1行になり、値は次の行から始まる。
+_FIELDS = {
+    "businessKind": ("販売業者",),
+    "contactPerson": ("運営統括責任者名", "運営統括責任者", "運営責任者名"),
+    "companyPost": ("郵便番号",),
+    "companyAddress": ("住所", "所在地"),
+    "name": ("屋号またはサービス名", "サービス名", "屋号"),
+    "contactTel": ("電話番号",),
+    "contactMail": ("公開メールアドレス", "メールアドレス"),
+    "homepage": ("ホームページアドレス",),
+}
+# 値の終わりを知るために、同じページに並ぶ、ほかの項目名も知っておく
+_OTHER_LABELS = ("商品代金以外の料金の説明", "申込有効期限", "不良品", "販売数量", "引渡し時期", "お支払い方法", "お支払い期限",
+                 "返品期限", "返品送料", "返品・交換について", "FAX番号", "ＦＡＸ番号", "古物商許可番号")
+_LABEL_TO_KEY = {lab: key for key, labs in _FIELDS.items() for lab in labs}
+_ALL_LABELS = set(_LABEL_TO_KEY) | set(_OTHER_LABELS)
+_PHONE = re.compile(r"\d{2,4}[-－ー]\d{2,4}[-－ー]\d{3,4}|0\d{9,10}")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_MAX_VALUE_LINES = 5
+
+
+def _text(html: str) -> list[str]:
+    t = re.sub(r"<script.*?</script>|<style.*?</style>|<!--.*?-->", "", html, flags=re.S)
+    t = re.sub(r"<br\s*/?>", " ", t, flags=re.I)  # 住所などの途中の改行は、1行にまとめる
+    t = re.sub(r"</?(?:p|tr|li|h\d|div|dd|dt|th|td|dl|table|ul|section|article)\b[^>]*>", "\n", t, flags=re.I)
+    t = htmlmod.unescape(re.sub(r"<[^>]+>", "", t))
+    out = []
+    for line in t.split("\n"):
+        line = re.sub(r"[ \t\u3000]+", " ", line).strip()
+        if line:
+            out.append(line)
+    return out
+
+
+def parse_sk(html: str) -> dict | None:
+    """「特定商取引法に基づく表記」から、会社情報を取り出す。読み取れなければ None。"""
+    lines = _text(html)
+    start = next((i for i, ln in enumerate(lines) if ln.lstrip(_BULLETS) == "販売業者"), None)
+    if start is None:
+        return None
+    seller: dict = {}
+    i = start
+    while i < len(lines):
+        label = lines[i].lstrip(_BULLETS)
+        key = _LABEL_TO_KEY.get(label)
+        if label in _ALL_LABELS:
+            j, value_lines = i + 1, []
+            while j < len(lines) and len(value_lines) < _MAX_VALUE_LINES and lines[j].lstrip(_BULLETS) not in _ALL_LABELS:
+                value_lines.append(lines[j])
+                j += 1
+            if key and key not in seller:
+                seller[key] = " ".join(value_lines).strip()
+            i = j if value_lines else i + 1
+        else:
+            i += 1
+    if not seller.get("businessKind"):
+        return None
+    out = {k: v for k, v in seller.items() if v}
+    if "companyPost" in out:
+        m = re.search(r"\d{3}-?\d{4}", out["companyPost"])
+        out["companyPost"] = m.group(0) if m else ""
+    if "contactTel" in out:
+        m = _PHONE.search(out["contactTel"])
+        out["contactTel"] = m.group(0) if m else ""
+    if "contactMail" in out:
+        m = _EMAIL.search(out["contactMail"])
+        out["contactMail"] = m.group(0) if m else ""
+    return {k: v for k, v in out.items() if v}
+
+
+def fetch_info(session: requests.Session, host: str) -> FetchResult:
+    try:
+        resp = get_with_retry(session, info_url(host), timeout=30.0)
+    except requests.RequestException as e:
+        return FetchResult("error", error=f"{type(e).__name__}: {e}")
+    if resp.status_code in (404, 410):
+        return FetchResult("not_found")
+    if resp.status_code != 200:
+        return FetchResult("error", error=f"HTTP {resp.status_code}")
+    try:
+        seller = parse_sk(resp.text)
+    except Exception as e:  # 1ページの変わった書式で、全体を止めない
+        return FetchResult("error", error=f"解析に失敗: {type(e).__name__}", layout=True)
+    if seller is None:
+        return FetchResult("error", error="特定商取引法のページを読み取れません(独自の書式、または店舗が閉鎖された可能性)", layout=True)
+    final_host = (urlsplit(resp.url).hostname or "").lower() if getattr(resp, "url", None) else ""
+    if final_host and final_host != host:
+        seller["finalHost"] = final_host  # 独自ドメインに移動している店舗
+    return FetchResult("ok", seller=seller)
+
+
+def to_sample_row(host: str, seller: dict) -> dict:
+    """Yahoo と同じ11列(カテゴリー以外)。カラーミーショップには、フリガナ・カテゴリー・「代表者」の項目が無い。"""
+    post = seller.get("companyPost") or ""
+    row = {h: "" for h in SAMPLE_HEADERS}
+    row.update({
+        "URL": info_url(host),
+        "会社名（商号）": seller.get("businessKind") or "",
+        "郵便番号": f"〒{post}" if post else "",
+        "住所": seller.get("companyAddress") or "",
+        "ストア名": seller.get("name") or "",
+        "運営責任者": squash_japanese_spaces(seller.get("contactPerson") or ""),
+        "お問い合わせ電話番号": seller.get("contactTel") or "",
+        "お問い合わせメールアドレス": seller.get("contactMail") or "",
+    })
+    del row["カテゴリー"]
+    return row

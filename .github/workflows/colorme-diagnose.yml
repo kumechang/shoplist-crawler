@@ -3,13 +3,19 @@ name: colorme-diagnose
 # カラーミーショップの店舗情報ページ(/?mode=sk)の書式を、数店だけ調べる(手動実行のみ・診断用)。
 # 集めたホスト一覧(colorme ワークフローのArtifact)から、均等に数店を選び、3秒おきに1回ずつアクセスする。
 # 出力は、robots.txt の内容と、ページの項目名(th/dt/見出し)だけ。値(会社名・住所・氏名・電話・メール)は出さない。
+# fetch_limit が 1 以上なら、続けて、その店数だけ実際に取得して(2秒おき)、CSVを作り、列ごとの埋まり具合(件数のみ)を表示する。
+# このワークフローは、本番のDBを更新しない(復元したDBは、このジョブの中だけ)。CSVは、暗号化したArtifact `colorme-sample` に入る。
 on:
   workflow_dispatch:
     inputs:
       limit:
-        description: "調べる店舗数"
+        description: "書式を調べる店舗数(0なら、書式の確認はしない)"
         type: string
         default: "10"
+      fetch_limit:
+        description: "実際に取得してCSVを作る店舗数(0なら、しない)"
+        type: string
+        default: "0"
 
 permissions:
   contents: read
@@ -37,6 +43,23 @@ jobs:
       - name: Restore the host list
         run: scripts/restore_db.sh
       - name: Diagnose
+        if: ${{ inputs.limit != '0' }}
         run: shoplist --db colorme.db colorme-diagnose --limit "$LIMIT"
         env:
           LIMIT: ${{ inputs.limit }}
+      - name: Fetch a sample and build the CSV
+        if: ${{ inputs.fetch_limit != '0' }}
+        run: |
+          shoplist --db colorme.db fetch --site colorme --limit "$FETCH_LIMIT" || true
+          shoplist --db colorme.db status
+          shoplist --db colorme.db fill-rate --site colorme | tee -a "$GITHUB_STEP_SUMMARY"
+          shoplist --db colorme.db export --site colorme --out colorme_sample.csv
+          mkdir -p out && scripts/crypt.sh enc colorme_sample.csv out/colorme_sample.csv.enc
+        env:
+          FETCH_LIMIT: ${{ inputs.fetch_limit }}
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && hashFiles('out/colorme_sample.csv.enc') != '' }}
+        with:
+          name: colorme-sample
+          path: out/
+          retention-days: 14

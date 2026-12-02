@@ -5,6 +5,10 @@ name: colorme
 # カラーミーショップ自体には、アクセスしない(索引は、共有の無料サービスなので、2秒おきにゆっくり問い合わせる)。
 # 見つかるのは、Common Crawl が巡回したことのある店舗だけ(独自ドメインの店舗は含まれない)。
 # 新しいクロールは月に1回ほど公開されるので、毎月1回、新しいぶんを追加する。
+#  ① 発見: 上のホスト一覧づくり
+#  ② 取得: ホストごとの「特定商取引法に基づく表記」(https://<ホスト>/?mode=sk)を2秒おきに取得(robots.txt は /cart/ だけ禁止)
+#  ③ 更新: 取得から日数が経った店舗を取り直し、変更・閉店を記録
+# やることが残っていれば、終わったあとに次の実行を自分で起動する(止め方は下)。
 on:
   schedule:
     - cron: "23 20 5 * *" # 毎月5日 20:23 UTC
@@ -15,9 +19,25 @@ on:
         type: string
         default: "6"
       collect_minutes:
-        description: "使う最大時間(分)。途中で終わっても、進捗は保存され、再実行で続きから"
+        description: "ホスト一覧づくり(①)に使う最大時間(分)。途中で終わっても、進捗は保存され、次の実行で続きから"
         type: string
-        default: "300"
+        default: "90"
+      chain:
+        description: "やることが残っていれば、終わったあとに次の実行を自動で起動し続ける"
+        type: boolean
+        default: false
+      limit:
+        description: "店舗情報の取得(②): 今回取得する最大店舗数"
+        type: string
+        default: "5000"
+      refresh_limit:
+        description: "既存店舗の更新チェック(③): 今回チェックする最大店舗数"
+        type: string
+        default: "3000"
+      refresh_days:
+        description: "取得からこの日数が経った店舗を更新チェックする"
+        type: string
+        default: "30"
       force_s3_upload:
         description: "集め終わっていなくても、いまのホスト一覧をS3にアップロードする(動作確認用)"
         type: boolean
@@ -25,7 +45,7 @@ on:
 
 permissions:
   contents: read
-  actions: read # 前回のArtifactをダウンロードするため
+  actions: write # 前回のArtifactのダウンロードと、次の実行の起動(連続実行)のため
   id-token: write # AWS(S3)へのOIDC接続のため
 
 concurrency:
@@ -41,7 +61,11 @@ jobs:
       GH_REPO: ${{ github.repository }}
       DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
       CRAWLS: ${{ inputs.crawls || '6' }}
-      COLLECT_MINUTES: ${{ inputs.collect_minutes || '300' }}
+      COLLECT_MINUTES: ${{ inputs.collect_minutes || '90' }}
+      LIMIT: ${{ inputs.limit || '5000' }}
+      REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
+      REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
+      CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
       # restore_db.sh に渡す(他のサイトとは別のArtifact・ファイル名)
       WORKFLOW_FILE: colorme.yml
       ARTIFACT_NAME: colorme-data
@@ -67,26 +91,51 @@ jobs:
       - name: Restore DB from previous run
         run: scripts/restore_db.sh
 
-      - name: Discover shop hosts (Common Crawl index)
+      # ① ホスト一覧づくり(Common Crawl の索引。時間が来たら、進捗を保存して、次の工程へ)
+      - name: "① Discover shop hosts (Common Crawl index)"
         id: discover
-        # 503などで止められたときは失敗になるが、集めた分は保存されている(再実行で続きから)
+        # 503などで止められたときは失敗になるが、集めた分は保存されている(次の実行は起動しない)
         continue-on-error: true
-        timeout-minutes: 340
+        timeout-minutes: 110
         run: |
           shoplist --db colorme.db colorme-discover --crawls "$CRAWLS" --max-minutes "$COLLECT_MINUTES" --done-file discover.done
+
+      # ② 新店舗の情報取得(2秒おき)。INTで打ち切っても取得済み分は保存済みで、次回は続きから
+      - name: "② Fetch info of new shops"
+        id: fetch
+        if: ${{ !cancelled() }}
+        timeout-minutes: 185
+        run: |
+          timeout -s INT 10500 shoplist --db colorme.db fetch --site colorme --limit "$LIMIT" || [ $? -eq 124 ]
+
+      # ③ 既存店舗の更新チェック
+      - name: "③ Refresh existing shops"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 60
+        run: |
+          timeout -s INT 3000 shoplist --db colorme.db refresh --site colorme --older-than-days "$REFRESH_DAYS" --limit "$REFRESH_LIMIT" || [ $? -eq 124 ]
 
       - name: Export, encrypt
         if: always() && hashFiles('colorme.db') != ''
         run: |
           mkdir -p out hosts
           shoplist --db colorme.db colorme-hosts --out hosts/colorme_hosts.txt
+          shoplist --db colorme.db export --site colorme --out colorme.csv
+          shoplist --db colorme.db export --site colorme --format full --include-closed --out colorme_full.csv
+          shoplist --db colorme.db changes --since-days 3650 --out colorme_changes.csv
           scripts/crypt.sh enc colorme.db out/colorme.db.enc
+          scripts/crypt.sh enc colorme.csv out/colorme.csv.enc
+          scripts/crypt.sh enc colorme_full.csv out/colorme_full.csv.enc
+          scripts/crypt.sh enc colorme_changes.csv out/colorme_changes.csv.enc
           echo '### カラーミーショップ ホスト一覧の進捗' >> "$GITHUB_STEP_SUMMARY"
           shoplist --db colorme.db status >> "$GITHUB_STEP_SUMMARY"
           if [ -f discover.done ]; then echo '全クロールの確認が完了' >> "$GITHUB_STEP_SUMMARY"; else echo '確認は途中(再実行で続きから)' >> "$GITHUB_STEP_SUMMARY"; fi
+          echo '### 列ごとの埋まり具合(件数のみ)' >> "$GITHUB_STEP_SUMMARY"
+          shoplist --db colorme.db fill-rate --site colorme | tee -a "$GITHUB_STEP_SUMMARY"
 
       # 次の実行が続きから始められるように、進捗DB(暗号化)を残す
       - uses: actions/upload-artifact@v4
+        id: upload
         if: always() && hashFiles('out/colorme.db.enc') != ''
         with:
           name: colorme-data
@@ -102,7 +151,7 @@ jobs:
           retention-days: 90
 
       # 集め終わったら、ホスト一覧をS3にアップロードする(未設定なら何もしない)。認証はOIDC
-      - name: Check whether to upload the host list to S3
+      - name: Check whether to upload to S3
         id: s3
         if: always() && hashFiles('hosts/colorme_hosts.txt') != ''
         env:
@@ -113,7 +162,8 @@ jobs:
         run: |
           ready=false
           if [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ]; then
-            if [ "$FORCE" = "true" ] || [ -f discover.done ]; then ready=true; fi
+            pending=$(shoplist --db colorme.db pending-count)
+            if [ "$FORCE" = "true" ] || { [ -f discover.done ] && [ "$pending" -eq 0 ]; }; then ready=true; fi
           else
             echo "S3の設定(変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET)が未設定なので、アップロードしません"
           fi
@@ -126,7 +176,7 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
 
-      - name: Upload host list to S3
+      - name: Upload the host list and the CSV to S3
         if: steps.s3.outputs.ready == 'true'
         env:
           S3_BUCKET: ${{ vars.S3_BUCKET }}
@@ -138,5 +188,31 @@ jobs:
             aws s3 cp hosts/colorme_hosts.txt "s3://${S3_BUCKET}/${prefix}/colorme/${name}" \
               --sse AES256 --content-type "text/plain; charset=utf-8" --only-show-errors
           done
-          msg="S3にアップロードしました: ${prefix}/colorme/colorme_hosts_${day}.txt と colorme_hosts_latest.txt ($(wc -l < hosts/colorme_hosts.txt) ホスト)"
+          for name in "colorme_${day}.csv" "colorme_latest.csv"; do
+            aws s3 cp colorme.csv "s3://${S3_BUCKET}/${prefix}/colorme/${name}" \
+              --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+          done
+          msg="S3にアップロードしました: ${prefix}/colorme/ の colorme_hosts_*.txt($(wc -l < hosts/colorme_hosts.txt) ホスト)と colorme_*.csv($(wc -l < colorme.csv) 行)"
           echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+      # 連続実行: やることが残っていれば、次の実行をここで起動する(アップロードのあと)。
+      # 止めたいとき: Actions で colorme を Disable workflow にする / リポジトリ変数 COLORME_CHAIN を false にする
+      - name: Start the next run right away if work remains
+        if: >-
+          ${{ !cancelled()
+          && env.CHAIN == 'true' && vars.COLORME_CHAIN != 'false'
+          && steps.upload.outcome == 'success'
+          && steps.fetch.outcome != 'failure'
+          && steps.discover.outcome != 'failure' }}
+        run: |
+          pending=$(shoplist --db colorme.db pending-count)
+          if [ -f discover.done ]; then discovery="完了"; else discovery="継続中"; fi
+          if [ "$pending" -gt 0 ] || [ "$discovery" != "完了" ]; then
+            msg="未取得 ${pending} 件 / ホスト一覧づくり ${discovery} → 次の実行を起動します"
+            echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            gh workflow run colorme.yml --ref "$GITHUB_REF_NAME" -f chain=true -f crawls="$CRAWLS" \
+              -f collect_minutes="$COLLECT_MINUTES" -f limit="$LIMIT" -f refresh_limit="$REFRESH_LIMIT" -f refresh_days="$REFRESH_DAYS"
+          else
+            msg="やることが残っていないので、次の実行は起動しません"
+            echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          fi

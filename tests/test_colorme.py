@@ -94,3 +94,91 @@ def test_colorme_hosts_writes_one_host_per_line(monkeypatch, tmp_path, fast):
     assert cli.main(["--db", str(tmp_path / "c.db"), "colorme-hosts", "--out", str(out)]) == 0
     lines = out.read_text(encoding="utf-8").splitlines()
     assert lines == sorted(lines) and "shop0a.shop-pro.jp" in lines and len(lines) == 6
+
+
+TABLE = """<html><body><h1>サンプル商店</h1><table>
+<tr><th>・ 販売業者</th><td>株式会社サンプル商事</td></tr>
+<tr><th>・ 運営統括責任者名</th><td>山田 太郎</td></tr>
+<tr><th>・ 郵便番号</th><td>100-0001</td></tr>
+<tr><th>・ 住所</th><td>東京都千代田区千代田1-1<br>サンプルビル3F</td></tr>
+<tr><th>・ 商品代金以外の料金の説明</th><td>送料は700円です</td></tr>
+<tr><th>・ 屋号またはサービス名</th><td>サンプル堂</td></tr>
+<tr><th>・ 電話番号</th><td>03-1111-2222</td></tr>
+<tr><th>・ 公開メールアドレス</th><td>info@example.com</td></tr>
+<tr><th>・ ホームページアドレス</th><td>https://example.com/</td></tr>
+</table></body></html>"""
+
+DL = """<html><body><h2>配送・送料について</h2><dl><dt>ヤマト運輸</dt><dd>全国一律800円</dd></dl>
+<h2>特定商取引法に基づく表記</h2><dl>
+<dt>販売業者</dt><dd>株式会社サンプル商事</dd><dt>運営統括責任者名</dt><dd>山田 太郎</dd>
+<dt>郵便番号</dt><dd>100-0001</dd><dt>住所</dt><dd>東京都千代田区千代田1-1</dd>
+<dt>サービス名</dt><dd>サンプル堂</dd><dt>電話番号</dt><dd>03-1111-2222</dd>
+<dt>公開メールアドレス</dt><dd></dd><dt>ホームページアドレス</dd><dd>https://example.com/</dd></dl></body></html>"""
+
+H3 = """<html><body><h2>特定商取引法に基づく表記</h2>
+<h3>販売業者</h3><div>株式会社サンプル商事</div><h3>運営統括責任者名</h3><div>山田 太郎</div>
+<h3>郵便番号</h3><div>〒100-0001</div><h3>住所</h3><div>東京都千代田区千代田1-1</div>
+<h3>サービス名</h3><div>サンプル堂</div><h3>電話番号</h3><div>03-1111-2222 (平日10-17時)</div>
+<h3>公開メールアドレス</h3><div>info@example.com</div></body></html>"""
+
+
+@pytest.mark.parametrize("html", [TABLE, DL, H3])
+def test_parse_sk_reads_all_three_layouts(html):
+    s = colorme.parse_sk(html)
+    assert s["businessKind"] == "株式会社サンプル商事"
+    assert s["contactPerson"] == "山田 太郎"
+    assert s["companyPost"] == "100-0001"
+    assert s["companyAddress"].startswith("東京都千代田区千代田1-1")
+    assert s["name"] == "サンプル堂"
+    assert s["contactTel"] == "03-1111-2222"
+
+
+def test_parse_sk_values_and_missing_fields():
+    s = colorme.parse_sk(TABLE)
+    assert s["companyAddress"] == "東京都千代田区千代田1-1 サンプルビル3F"  # <br> は空白にまとめる
+    assert s["contactMail"] == "info@example.com"
+    dl = colorme.parse_sk(DL)
+    assert "contactMail" not in dl  # 空の項目は入れない(隣の項目名を値にしない)
+    assert colorme.parse_sk("<html><body><p>ショップは存在しません</p></body></html>") is None
+
+
+def test_to_sample_row_maps_columns():
+    row = colorme.to_sample_row("sample.shop-pro.jp", colorme.parse_sk(TABLE))
+    assert row["URL"] == "https://sample.shop-pro.jp/?mode=sk"
+    assert row["会社名（商号）"] == "株式会社サンプル商事" and row["郵便番号"] == "〒100-0001"
+    assert row["運営責任者"] == "山田太郎" and row["ストア名"] == "サンプル堂"
+    assert row["お問い合わせ電話番号"] == "03-1111-2222" and row["お問い合わせメールアドレス"] == "info@example.com"
+    assert row["代表者"] == "" and "カテゴリー" not in row
+
+
+class OneShot:
+    def __init__(self, status=200, text="", url=None):
+        self.resp = FakeResponse(status_code=status, text=text)
+        self.resp.url = url
+        self.headers = {}
+
+    def get(self, url, params=None, timeout=None):
+        self.resp.url = self.resp.url or url
+        return self.resp
+
+
+def test_fetch_info_statuses_and_custom_domain():
+    ok = colorme.fetch_info(OneShot(text=TABLE, url="https://shop.example.com/?mode=sk"), "sample.shop-pro.jp")
+    assert ok.status == "ok" and ok.seller["finalHost"] == "shop.example.com"
+    assert colorme.fetch_info(OneShot(text=TABLE), "sample.shop-pro.jp").seller.get("finalHost") is None
+    assert colorme.fetch_info(OneShot(status=404), "x.shop-pro.jp").status == "not_found"
+    r = colorme.fetch_info(OneShot(text="<html>closed</html>"), "x.shop-pro.jp")
+    assert r.status == "error" and r.layout
+
+
+def test_fetch_and_export_with_site_colorme(monkeypatch, tmp_path, fast):
+    path = str(tmp_path / "c.db")
+    conn = db.connect(path)
+    db.add_ids(conn, [("sample.shop-pro.jp", "")])
+    conn.close()
+    monkeypatch.setattr(cli, "new_session", lambda: OneShot(text=TABLE))
+    assert cli.main(["--db", path, "fetch", "--site", "colorme", "--delay", "0"]) == 0
+    out = tmp_path / "c.csv"
+    assert cli.main(["--db", path, "export", "--site", "colorme", "--out", str(out)]) == 0
+    text = out.read_text(encoding="utf-8-sig")
+    assert "株式会社サンプル商事" in text and "https://sample.shop-pro.jp/?mode=sk" in text
