@@ -182,3 +182,13 @@ def test_split_sorts_adds_first_page_of_other_orders_on_split_ranges(monkeypatch
     assert base < got  # 並び順を足すと、人気順だけのときより店舗が増える
     assert crawler.split_bonus == len(got) - len(base) > 0
     assert base_crawler.split_bonus == 0
+
+
+def test_split_items_fetches_more_than_one_page_on_split_ranges(monkeypatch, tmp_path):
+    items = [(n, f"s{n}", 500) for n in range(1500)]  # 全部同じ価格帯。人気順は item_id 順
+    _, c1, shop1 = run(monkeypatch, tmp_path, items, max_level=0)
+    (tmp_path / "b").mkdir()
+    conn, c2, shop2 = run(monkeypatch, tmp_path / "b", items, max_level=0, split_items=200)
+    n1 = conn.execute("SELECT COUNT(*) FROM sellers").fetchone()[0]
+    assert n1 == 200  # 人気順の先頭200件ぶん(4リクエスト)
+    assert shop2.calls == 4 and shop1.calls == 1

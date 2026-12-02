@@ -45,7 +45,7 @@ def unit_key(category_id: int, lo: int | None, hi: int | None) -> str:
 class Crawler:
     def __init__(self, conn, session, appid, *, sort="-score", page_size=api.PAGE_SIZE, delay=2.0,
                  deadline: float | None = None, recrawl_days: float | None = None,
-                 max_level: int | None = None, split_sorts: tuple[str, ...] = (), sleep=None, log=print):
+                 max_level: int | None = None, split_sorts: tuple[str, ...] = (), split_items: int = 0, sleep=None, log=print):
         self.conn, self.session, self.appid = conn, session, appid
         self.sort, self.page_size, self.delay = sort, page_size, delay
         self.deadline, self.log = deadline, log
@@ -56,6 +56,7 @@ class Crawler:
         self.deferred = 0  # 今回のパスで見送った価格帯の数。0なら全部終わっている
         self.new_sellers = 0
         self.split_sorts = tuple(split_sorts)  # 分割する範囲で、先頭1ページだけ追加で取る並び順(人気順以外の店舗も拾う)
+        self.split_items = split_items  # 分割する範囲で、並び順ごとに取る商品数(0=先頭1ページだけ)
         self.split_bonus = 0  # 追加の並び順で増えた店舗数(効果の確認用)
         self.saturated = 0  # 同価格の商品が999件超で、並び順の違いで集めた価格帯の数
 
@@ -65,20 +66,21 @@ class Crawler:
     def _fetch(self, target, lo, hi, sort, first_page_only: bool) -> int:
         found: list[tuple[str, str]] = []
         pairs: list[tuple[str, str]] = []
-        total = 0
+        total = fetched = 0
         try:
             for total, hits in api.iter_pages(
                 self.session, self.appid, genre_category_id=target.category_id,
                 price_from=lo, price_to=hi, sort=sort, page_size=self.page_size, delay=self.delay,
             ):
+                fetched += len(hits)
                 for hit in hits:
                     seller = hit.get("seller") or {}
                     sid = seller.get("sellerId")
                     if sid:
                         found.append((sid, seller.get("name") or ""))
                         pairs.append((sid, categories.category_path(hit, target.depth, target.name)))
-                if first_page_only and total > api.MAX_REACHABLE:
-                    break  # 多すぎるので分割する。1ページ目の分だけ使う
+                if first_page_only and total > api.MAX_REACHABLE and fetched >= self.split_items:
+                    break  # 多すぎるので分割する。先頭の split_items 件(0なら1ページ)だけ使う
         finally:  # エラーや中断でも、ここまでの分は保存する
             self.new_sellers += db.add_ids(self.conn, found)
             db.add_seller_categories(self.conn, pairs)
