@@ -209,6 +209,16 @@ shoplist --db aupay.db export --site aupay --out aupay.csv    # Yahoo と同じ1
 - 権限: 保存先(`<S3_PREFIX>/*`)への `s3:PutObject`。
 - CSVには、代表者名・電話・メールなどの個人情報が含まれます。バケットは**非公開**(パブリックアクセスをすべてブロック)にしてください。
 
+## カラーミーショップ(サブドメインの一覧)
+
+カラーミーショップ(`https://<名前>.shop-pro.jp/`)は、モール形式ではなく、店舗ごとのサブドメインなので、まずホスト名の一覧を集めます(ワークフロー `colorme`)。
+
+- 集め方: **Common Crawl**(公開のWebクロールデータ)の索引(CDX API)に、`*.shop-pro.jp` のURLを問い合わせ、ホスト名だけを取り出して重複を除きます。カラーミーショップ自体には、アクセスしません。
+- 見つかるのは、Common Crawl が巡回したことのある店舗だけです。独自ドメインの店舗は含まれません。
+- コマンド: `shoplist colorme-discover --crawls 6`(新しい順に6クロール。進捗は保存され、中断しても続きから)、`shoplist colorme-hosts --out colorme_hosts.txt`。
+- 出力: Artifact `colorme-hosts`(`colorme_hosts.txt`、1行1ホスト。暗号化なし)と、S3 の `<S3_PREFIX>/colorme/colorme_hosts_latest.txt`(S3の設定があるとき)。
+- 初回は多めに(例: `crawls=24`)、毎月の更新は `3` 程度で足ります。毎月5日に自動実行します。
+
 ## マナー・注意
 
 - `fetch` はデフォルトで約2〜3秒間隔でアクセスします。`--delay` を短くしすぎないでください。429/5xxは自動で間隔を空けて再試行します。

@@ -9,7 +9,7 @@ import time
 
 import requests
 
-from . import anamall, api, aupay, categories, db, info, partition, probe
+from . import anamall, api, aupay, categories, colorme, db, info, partition, probe
 from .http import new_session
 
 
@@ -260,6 +260,70 @@ def cmd_aupay_discover(args) -> int:
     return 0
 
 
+def cmd_colorme_discover(args) -> int:
+    """カラーミーショップの店舗(<名前>.shop-pro.jp)の一覧を、Common Crawl の索引から集める。"""
+    conn = db.connect(args.db)
+    session = new_session()
+    deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
+    if args.done_file and os.path.exists(args.done_file):
+        os.remove(args.done_file)
+    try:
+        crawls = colorme.list_crawls(session)
+    except colorme.IndexError_ as e:
+        print(f"エラー: クロールの一覧を取得できません: {e}", file=sys.stderr)
+        return 3 if e.status in (403, 429, 503) else 1
+    crawls = crawls[: args.crawls]
+    print(f"対象のクロール {len(crawls)} 件: " + ", ".join(c for c, _ in crawls))
+    new_total, requests_made = 0, 0
+    for crawl_id, cdx_api in crawls:
+        try:
+            pages_key = colorme.unit(crawl_id, "pages")
+            if db.unit_state(conn, pages_key) is None:
+                n_pages = colorme.num_pages(session, cdx_api)
+                requests_made += 1
+                db.set_unit(conn, pages_key, "done", n_pages)
+                time.sleep(args.delay)
+            else:
+                n_pages = conn.execute("SELECT total FROM crawl_units WHERE unit=?", (pages_key,)).fetchone()[0] or 0
+            crawl_new = 0
+            for page in range(n_pages):
+                if db.unit_state(conn, colorme.unit(crawl_id, page)) == "done":
+                    continue
+                if deadline and time.monotonic() > deadline:
+                    print(f"時間切れのため中断します(進捗は保存済み)。今回の新規ホスト {new_total} 件 / 索引へのアクセス {requests_made} 回")
+                    print(db.counts(conn))
+                    return 0
+                hosts = colorme.hosts_of(colorme.fetch_page(session, cdx_api, page))
+                requests_made += 1
+                new = db.add_ids(conn, [(h, "") for h in sorted(hosts)])
+                db.set_unit(conn, colorme.unit(crawl_id, page), "done", len(hosts))
+                crawl_new += new
+                new_total += new
+                if page % 10 == 0 or page == n_pages - 1:
+                    print(f"{crawl_id}: {page + 1}/{n_pages} ページ / このクロールの新規 {crawl_new}", flush=True)
+                time.sleep(args.delay)
+            print(f"{crawl_id}: 完了(全{n_pages}ページ / 新規 {crawl_new})", flush=True)
+        except colorme.IndexError_ as e:
+            print(f"{crawl_id}: エラー: {e}(進捗は保存済み。後で再実行すると続きから)", file=sys.stderr)
+            return 3 if e.status in (403, 429, 503) else 1
+    if args.done_file:
+        with open(args.done_file, "w", encoding="utf-8") as f:
+            f.write("done\n")
+    print(f"全クロールの確認が完了しました。今回の新規ホスト {new_total} 件")
+    print(db.counts(conn))
+    return 0
+
+
+def cmd_colorme_hosts(args) -> int:
+    """集めたホスト名を、1行1ホストのテキストに書き出す。"""
+    conn = db.connect(args.db)
+    hosts = [r[0] for r in conn.execute("SELECT seller_id FROM sellers ORDER BY seller_id")]
+    with open(args.out, "w", encoding="utf-8") as f:
+        f.write("".join(h + "\n" for h in hosts))
+    print(f"{len(hosts)} ホストを {args.out} に出力しました")
+    return 0
+
+
 def cmd_fetch(args) -> int:
     """② 新店舗の情報取得: まだ取得していない店舗の会社概要ページを取得する。"""
     conn = db.connect(args.db)
@@ -453,6 +517,17 @@ def build_parser() -> argparse.ArgumentParser:
     fr.add_argument("--site", choices=("yahoo", "anamall", "aupay"), default="yahoo", help="対象のモール (default: yahoo)")
     fr.add_argument("--missing", action="append", help="この列が空の店舗のコードも表示する(複数指定可)")
     fr.set_defaults(func=cmd_fill_rate)
+
+    cd = sub.add_parser("colorme-discover", help="カラーミーショップの店舗(<名前>.shop-pro.jp)の一覧を、Common Crawl の索引から集める")
+    cd.add_argument("--crawls", type=int, default=6, help="何件の(新しい順の)クロールを見るか。1クロールは約1か月ぶん (default: 6)")
+    cd.add_argument("--delay", type=float, default=colorme.DEFAULT_DELAY, help="索引へのリクエスト間隔(秒) (default: 2)")
+    cd.add_argument("--max-minutes", type=float, default=0, help="この時間(分)で中断する。進捗は保存され、再実行で続きから (0=無制限)")
+    cd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル(連続実行の判断用)")
+    cd.set_defaults(func=cmd_colorme_discover)
+
+    ch = sub.add_parser("colorme-hosts", help="集めたホスト名を、1行1ホストのテキストに書き出す")
+    ch.add_argument("--out", default="colorme_hosts.txt")
+    ch.set_defaults(func=cmd_colorme_hosts)
 
     adg = sub.add_parser("anamall-diagnose", help="読み取れなかった ANA Mall の店舗ガイドの書式を調べる(診断用。値は出さない)")
     adg.add_argument("--codes", required=True, help="店舗コード(空白かカンマ区切り)")
