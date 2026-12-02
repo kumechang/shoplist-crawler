@@ -28,6 +28,7 @@ _HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com$")
 RESERVED = frozenset({"www", "admin", "apps", "help", "partners", "accounts", "checkout", "shop", "cdn", "api", "support", "community"})
 _BULLETS = colorme._BULLETS
 _MARKERS = ("shopify-policy__body", "shopify-policy__container", 'class="rte"', "class='rte'")
+MAX_REGION = 12000  # 本文の終わりを見つけられなかったページ(フッターまで読んでしまう)を見分ける目安
 _END = re.compile(r"</main>|<footer\b|<!--\s*END\s+content_for_layout|id=\"shopify-section-footer", re.I)
 
 
@@ -61,7 +62,7 @@ def policy_region(html: str) -> str:
 
 def policy_lines(html: str) -> list[str]:
     """本文を、1行1項目の文字列にする(<br>・段落・表の行・セルの区切りを、行の区切りとして扱う)。"""
-    t = re.sub(r"<script.*?</script>|<style.*?</style>|<!--.*?-->", "", policy_region(html), flags=re.S)
+    t = re.sub(r"<script.*?</script>|<style.*?</style>|<!--.*?-->", "", policy_region(html)[:MAX_REGION], flags=re.S)
     t = re.sub(r"<br\s*/?>|</?(?:p|tr|li|h\d|div|dd|dt|th|td|dl|table|ul|ol|section|article|blockquote)\b[^>]*>", "\n", t, flags=re.I)
     t = htmlmod.unescape(re.sub(r"<[^>]+>", "", t))
     out = []
@@ -94,11 +95,11 @@ def body_shapes(html: str, count: int = 40) -> list[str]:
 
 _LABELS = {
     "businessKind": ("販売業者", "販売事業者", "販売会社", "事業者", "事業者名", "事業者の名称", "会社名", "運営会社", "運営者", "屋号", "社名", "法人名",
-                     "店舗運営会社", "店舗運営者", "販売元", "運営元", "Seller", "Business name", "Company"),
+                     "店舗運営会社", "店舗運営者", "販売元", "運営元", "Seller", "Business name", "Company", "Company name", "Legal name", "Trading name"),
     "contactPerson": ("運営統括責任者", "運営統括責任者名", "運営責任者", "運営責任者名", "責任者", "代表者", "代表者名", "代表取締役", "代表"),
-    "companyAddress": ("所在地", "事業者の所在地", "会社所在地", "店舗所在地", "販売業者の所在地", "住所", "Address"),
+    "companyAddress": ("所在地", "事業者の所在地", "会社所在地", "店舗所在地", "販売業者の所在地", "住所", "Address", "Registered address", "Business address", "Registered office"),
     "companyPost": ("郵便番号",),
-    "contactTel": ("電話番号", "電話", "TEL", "Tel", "Phone"),
+    "contactTel": ("電話番号", "電話", "TEL", "Tel", "Phone", "Telephone"),
     "contactMail": ("メールアドレス", "メール", "E-mail", "Email", "Mail"),
 }
 # 値を読む範囲の区切りになる、ほかの項目名
@@ -129,6 +130,7 @@ def _closed(html: str) -> bool:
 def parse_legal(html: str) -> dict | None:
     """特定商取引法のポリシーページから、事業者の情報を取り出す。読み取れなければ None。"""
     lines = policy_lines(html)
+    bounded = len(policy_region(html)) <= MAX_REGION  # 本文の終わりを見つけられたときだけ、ラベル無しのメールも拾う
     values: dict[str, list[str]] = {}
     i = 0
     while i < len(lines):
@@ -170,7 +172,7 @@ def parse_legal(html: str) -> dict | None:
     tel = colorme._PHONE.search(" ".join(values.get("contactTel", [])))
     if tel:
         seller["contactTel"] = tel.group(0)
-    mail = colorme._EMAIL.search(" ".join(values.get("contactMail", []))) or colorme._EMAIL.search(" ".join(lines))
+    mail = colorme._EMAIL.search(" ".join(values.get("contactMail", []))) or (colorme._EMAIL.search(" ".join(lines)) if bounded else None)
     if mail:
         seller["contactMail"] = mail.group(0)
     if not any(seller.get(k) for k in ("businessKind", "companyAddress", "contactTel", "contactMail")):

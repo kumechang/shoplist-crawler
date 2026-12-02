@@ -68,3 +68,19 @@ def test_row_uses_final_host():
     assert row["URL"] == "https://shop.example.jp/policies/legal-notice"
     assert row["郵便番号"] == "〒100-0001"
     assert "カテゴリー" not in row
+
+
+def test_unbounded_page_does_not_pick_unlabeled_email():
+    filler = "<p>x</p>" * 3000
+    html = page("<p>販売業者: テスト商店</p>" + filler + "<p>info@elsewhere.example</p>")
+    s = shopify.parse_legal(html)
+    assert s["businessKind"] == "テスト商店"
+    assert "contactMail" not in s
+
+
+def test_english_labels():
+    html = page("<p>Company name: Test Ltd<br>Registered address: 1 High Street, London<br>Email: hello@test.example</p>")
+    s = shopify.parse_legal(html)
+    assert s["businessKind"] == "Test Ltd"
+    assert s["companyAddress"] == "1 High Street, London"
+    assert s["contactMail"] == "hello@test.example"
