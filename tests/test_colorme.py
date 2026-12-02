@@ -306,3 +306,26 @@ def test_section_shapes_never_prints_values():
     assert "title: 12文字" in out and "「|」1か所" in out
     for secret in ("山田", "千代田", "サンプル", "1111"):
         assert secret not in out
+
+
+def test_discover_skips_a_pattern_whose_page_count_fails(monkeypatch, tmp_path, fast, capsys):
+    from shoplist_crawler import base
+
+    class Bad400(FakeIndex):
+        def get(self, url, params=None, timeout=None):
+            p = params or {}
+            if p.get("url") == "*.base.shop" and p.get("showNumPages"):
+                return FakeResponse(status_code=400, text="bad request")
+            if p.get("showNumPages"):
+                return FakeResponse(json_data={"pages": 1})
+            if p.get("page"):
+                return FakeResponse(text=json.dumps({"url": f"https://s.{p['url'][2:]}/"}))
+            return super().get(url, params, timeout)
+
+    monkeypatch.setattr(cli, "new_session", lambda: Bad400())
+    path = str(tmp_path / "b.db")
+    done = tmp_path / "done"
+    assert cli.main(["--db", path, "base-discover", "--delay", "0", "--crawls", "1", "--done-file", str(done)]) == 0
+    ids = {r[0] for r in db.connect(path).execute("SELECT seller_id FROM sellers")}
+    assert "s.kawaiishop.jp" in ids and "s.base.shop" not in ids  # 失敗したドメインだけ飛ばして、残りは集める
+    assert not done.exists()  # 取りこぼしがあるので「完了」にしない

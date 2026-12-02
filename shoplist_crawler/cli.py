@@ -337,8 +337,16 @@ def _cc_discover(args, patterns: list[str], host_fn) -> int:
                     time.sleep(args.delay)
                 print(f"{tag}: 完了(全{n_pages}ページ / 新規 {crawl_new})", flush=True)
             except colorme.IndexError_ as e:
-                print(f"{tag}: エラー: {e}(進捗は保存済み。後で再実行すると続きから)", file=sys.stderr)
-                return 3 if e.status in (403, 429, 503) else 1
+                if e.status in (403, 429, 503):  # アクセス制限の可能性 → 叩き続けずに止める
+                    print(f"{tag}: エラー: {e}(進捗は保存済み。後で再実行すると続きから)", file=sys.stderr)
+                    return 3
+                # ページ数の確認の失敗など(HTTP 400/500/504、通信エラー): このパターンは飛ばして、次へ。完了にしないので、次の実行でやり直す
+                failed_pages += 1
+                consecutive_failures += 1
+                print(f"{tag}: 取得できませんでした({e})。飛ばします(次の実行でやり直し)", file=sys.stderr, flush=True)
+                if consecutive_failures >= MAX_CONSECUTIVE_ERRORS_INDEX:
+                    print(f"索引のエラーが{consecutive_failures}回続いたため中断します(進捗は保存済み)", file=sys.stderr)
+                    return 1
     if failed_pages:
         print(f"{failed_pages} ページを取得できませんでした(次の実行でやり直します)。今回の新規ホスト {new_total} 件")
         print(db.counts(conn))
