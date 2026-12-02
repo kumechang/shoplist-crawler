@@ -10,7 +10,7 @@ import time
 import requests
 from urllib.parse import urlsplit
 
-from . import anamall, api, aupay, base, categories, colorme, db, info, partition, probe
+from . import shopify, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
 from .http import new_session
 
 
@@ -425,7 +425,9 @@ def cmd_site_diagnose(args) -> int:
             print(f"{path}: HTTP {r.status_code} {len(r.text)}文字{'(別ホストに移動)' if r.url.split('/')[2] != host else ''}")
             if r.status_code == 200:
                 print("  " + probe.structure(r.text).replace("\n", "\n  "))
-                if args.shape_labels:
+                if path.startswith("/policies/"):
+                    print("\n".join(shopify.body_shapes(r.text)))
+                elif args.shape_labels:
                     print("\n".join(colorme.value_shapes(r.text, [x for x in re.split(r"[,\s]+", args.shape_labels) if x])))
                     print("\n".join(colorme.section_shapes(r.text)))
     return 0
