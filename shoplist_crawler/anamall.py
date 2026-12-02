@@ -327,4 +327,10 @@ def diagnose_guide(html: str) -> list[str]:
     start = heads[-1] if len(heads) > 1 else heads[0]
     for i in range(start, min(len(lines), start + 22)):
         out.append(f"  +{i - start}: {_shape(lines[i])}")
+    contact = [i for i, x in enumerate(lines) if i > start and x.strip().lstrip(_BULLETS) in _CONTACT_HEADS]
+    out.append(f"  「お問い合わせ先」の見出し: {len(contact)}か所(会社概要から +{[i - start for i in contact][:6]} 行目)")
+    if contact:
+        c = contact[-1]
+        for i in range(c, min(len(lines), c + 14)):
+            out.append(f"  c+{i - c}: {_shape(lines[i])}")
     return out

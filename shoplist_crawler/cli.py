@@ -336,6 +336,9 @@ def cmd_fill_rate(args) -> int:
     print("気になる値(件数):")
     for label, fn in checks.items():
         print(f"  {label}: {sum(1 for r in shops.values() if fn(r))}")
+    for col in (args.missing or []):  # 空欄の店舗のコード(コードは値ではない)
+        codes = sorted(u.rsplit("=", 1)[-1].rsplit("/", 1)[-1] for u, r in shops.items() if not r.get(col))
+        print(f"空欄「{col}」の店舗コード({len(codes)}件): " + " ".join(codes))
     # 空欄の数ごとの店舗数
     from collections import Counter
     hist = Counter(sum(1 for h in cols if not r.get(h)) for r in shops.values())
@@ -448,6 +451,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     fr = sub.add_parser("fill-rate", help="CSVの列ごとに、埋まっている店舗の数を表示する(値は出さない)")
     fr.add_argument("--site", choices=("yahoo", "anamall", "aupay"), default="yahoo", help="対象のモール (default: yahoo)")
+    fr.add_argument("--missing", action="append", help="この列が空の店舗のコードも表示する(複数指定可)")
     fr.set_defaults(func=cmd_fill_rate)
 
     adg = sub.add_parser("anamall-diagnose", help="読み取れなかった ANA Mall の店舗ガイドの書式を調べる(診断用。値は出さない)")
