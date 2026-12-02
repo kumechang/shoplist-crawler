@@ -45,7 +45,7 @@ _SYNONYMS = {
     "_mail": ("E-mail", "Email", "メールアドレス", "メール", "Mail"),
 }
 _LABEL_TO_KEY = {lab: key for key, labs in _SYNONYMS.items() for lab in labs}
-_POST = re.compile(r"〒\s*(\d{3}-?\d{4})\s*(.*)")
+_POST = re.compile(r"^〒?\s*(\d{3}-?\d{4})\s*(.*)")
 _BRACKET = re.compile(r"^【([^】]{1,14})】\s*(.*)$")
 _COLON = re.compile(r"^([^\s:：【】]{1,14})\s*[:：]\s*(.*)$")
 _CONTACT_HEAD = re.compile(r"^(お問い合わせ先|お問合せ先|お問い合わせ窓口|お問合せ窓口|窓口)")
@@ -144,16 +144,21 @@ def _finish(seller: dict) -> dict:
     return seller
 
 
+def _is_contact_head(line: str) -> bool:
+    ln = line.strip().lstrip(_BULLETS)
+    return ln in _CONTACT_HEADS or any(ln.startswith(h) and ln[len(h):len(h) + 1] in (" ", "\u3000", ":", "：") for h in _CONTACT_HEADS)
+
+
 def _fill_contact(lines: list[str], start: int, seller: dict) -> None:
-    """2) 「お問い合わせ先」の見出し(その言葉だけの行)の直後: 電話・FAX・メール。本文中の言及や、規約の中の記述は見ない"""
-    head = next((j for j in range(start + 1, len(lines)) if lines[j].strip().lstrip(_BULLETS) in _CONTACT_HEADS), None)
-    if head is not None:
-        j, stop = head + 1, min(len(lines), head + 1 + _CONTACT_LINES)
+    """2) 「お問い合わせ先」の見出し(その言葉だけの行、または見出し+値)の直後: 電話・FAX・メール。
+    見出しはページに何か所もあるので、すべて見る(先に見つかった値を優先)。本文中の言及や、規約の中の記述は見ない。"""
+    for head in (j for j in range(start + 1, len(lines)) if _is_contact_head(lines[j])):
+        j, stop = head, min(len(lines), head + 1 + _CONTACT_LINES)
         while j < stop:
-            lv = _label_value(lines, j)
-            if lv:
-                label, value, used = lv
-                key = _LABEL_TO_KEY.get(label)
+            hit = _relaxed_label(lines, j)
+            used = 1
+            if hit:
+                key, value, used = hit
                 if key == "_tel":
                     pm = _PHONE.search(value)
                     if pm:
@@ -166,9 +171,13 @@ def _fill_contact(lines: list[str], start: int, seller: dict) -> None:
                     em = _EMAIL.search(value)
                     if em:
                         seller.setdefault("contactMail", em.group(0))
-                j += used
-            else:
-                j += 1
+            elif j == head:  # 「お問い合わせ先 03-1234-5678」のように、見出しと同じ行に値がある
+                pm, em = _PHONE.search(lines[j]), _EMAIL.search(lines[j])
+                if pm:
+                    seller.setdefault("contactTel", pm.group(0))
+                if em:
+                    seller.setdefault("contactMail", em.group(0))
+            j += used
 
 
 # 別の書式(「会社概要」の見出しの下に並ぶ):
@@ -200,7 +209,7 @@ def _relaxed_label(lines: list[str], i: int) -> tuple[str, str, int] | None:
             if nxt and not any(nxt == x or nxt.startswith(x + " ") or nxt.startswith(x + "\u3000") for x in _RELAXED_LABELS):
                 return _RELAXED_LABELS[lab], nxt, 2
             return None
-        if rest[0] in (" ", "\u3000"):
+        if rest[0] in (" ", "\u3000") or (_RELAXED_LABELS[lab] in ("_tel", "_fax") and rest[0] in "0123456789０１２３４５６７８９(（"):
             return _RELAXED_LABELS[lab], rest.strip(), 1
     return None
 
@@ -222,6 +231,8 @@ def _parse_relaxed(lines: list[str]) -> dict | None:
             key, value, used = hit
             if first_label is None:
                 first_label = i
+            if key == "_address" and re.fullmatch(r"〒?\s*\d{3}-?\d{4}", value.strip()) and i + used < end:
+                value, used = value.strip() + " " + lines[i + used].strip(), used + 1  # 郵便番号だけの行 + 次の行に住所
             if value:
                 if key == "_tel":
                     pm = _PHONE.search(value)

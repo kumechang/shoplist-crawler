@@ -258,3 +258,17 @@ def test_fill_rate_prints_counts_only(tmp_path, capsys):
     assert "店舗数 2" in out and "住所: 1/2 (50%)" in out and "会社名（商号）: 2/2 (100%)" in out
     for secret in ("ヒミツ", "ナイショ", "山田", "1111"):
         assert secret not in out
+
+
+def test_parse_guide_reads_every_contact_heading_and_unseparated_phone():
+    html = _page("会社概要", "お問い合わせ先", "返品について", "会社概要", "販売業者 株式会社サンプル商事", "代表者 山田 太郎",
+                 "お問い合わせ先", "電話03-1111-2222", "FAX 03-1111-3333", "ご質問はこちら", "お問い合わせ先", "E-mail: info@example.com")
+    s = anamall.parse_guide(html)
+    assert s["contactTel"] == "03-1111-2222" and s["contactFax"] == "03-1111-3333" and s["contactMail"] == "info@example.com"
+
+
+def test_parse_guide_postal_code_without_mark_or_on_its_own_line():
+    s1 = anamall.parse_guide(_page("会社概要", "販売業者 株式会社サンプル商事", "所在地 100-0001 東京都千代田区千代田1-1"))
+    assert s1["companyPost"] == "100-0001" and s1["companyAddress"].startswith("東京都")
+    s2 = anamall.parse_guide(_page("会社概要", "販売業者", "株式会社サンプル商事", "所在地", "〒100-0001", "東京都千代田区千代田1-1"))
+    assert s2["companyPost"] == "100-0001" and s2["companyAddress"].startswith("東京都")
