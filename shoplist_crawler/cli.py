@@ -375,12 +375,12 @@ def cmd_cc_pages(args) -> int:
             pages = colorme.num_pages(session, cdx_api, pat, extra)
             hosts = set()
             if pages:  # 1ページだけ見て、ホスト名の例を出す(ホスト名は、公開されている店舗のURLの一部)
-                hosts = {urlsplit(u).hostname or "" for u in colorme.fetch_page(session, cdx_api, 0, pat, extra)}
+                hosts = {urlsplit(u).hostname or "" for u in colorme.fetch_page(session, cdx_api, args.page, pat, extra)}
         except colorme.IndexError_ as e:
             print(f"{pat}: エラー {e}")
             continue
-        sample = sorted(h for h in hosts if h)[:3]
-        print(f"{pat}: {pages}ページ(1ページ目のホスト数 {len(hosts)} / 例 {', '.join(sample)})")
+        sample = sorted(h for h in hosts if h)[: args.examples]
+        print(f"{pat}: {pages}ページ({args.page}ページ目のホスト数 {len(hosts)} / 例 {', '.join(sample)})")
     return 0
 
 
@@ -405,7 +405,8 @@ def cmd_site_diagnose(args) -> int:
             if r is not None:
                 print(f"robots.txt: HTTP {r.status_code}")
                 if r.status_code == 200:
-                    print("\n".join("  " + ln for ln in r.text.splitlines()[:40]))
+                    rules = [ln for ln in r.text.splitlines() if re.match(r"\s*(user-agent|disallow|crawl-delay|sitemap)", ln, re.I)]
+                    print("\n".join("  " + ln for ln in rules[:80]))
         top = get(f"https://{host}/")
         if top is not None:
             print(f"トップ: HTTP {top.status_code} {len(top.text)}文字 / 最終ホスト {'同じ' if top.url.split('/')[2] == host else '別(移動)'}")
@@ -682,6 +683,8 @@ def build_parser() -> argparse.ArgumentParser:
     ccp = sub.add_parser("cc-pages", help="Common Crawl の最新クロールで、各パターンに合うURLが索引に何ページあるかを調べる")
     ccp.add_argument("--patterns", required=True, help="パターン(空白かカンマ区切り。例: '*.thebase.in *.base.shop')")
     ccp.add_argument("--filter", default="", help="索引への追加の条件(例: '~languages:jpn')")
+    ccp.add_argument("--page", type=int, default=0, help="ホスト名の例を取るページ番号")
+    ccp.add_argument("--examples", type=int, default=3, help="ホスト名の例の数")
     ccp.add_argument("--delay", type=float, default=colorme.DEFAULT_DELAY)
     ccp.set_defaults(func=cmd_cc_pages)
 

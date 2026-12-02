@@ -9,6 +9,14 @@ on:
         description: "パターン(空白区切り。例: *.thebase.in *.base.shop)"
         type: string
         required: true
+      page:
+        description: "ホスト名の例を取るページ番号"
+        type: string
+        default: "0"
+      examples:
+        description: "ホスト名の例の数"
+        type: string
+        default: "3"
       filter:
         description: "索引への追加の条件(例: ~languages:jpn)。空なら、なし"
         type: string
@@ -28,7 +36,9 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install .
-      - run: shoplist cc-pages --patterns "$PATTERNS" --filter "$FILTER"
+      - run: shoplist cc-pages --patterns "$PATTERNS" --filter "$FILTER" --page "$PAGE" --examples "$EXAMPLES"
         env:
           PATTERNS: ${{ inputs.patterns }}
           FILTER: ${{ inputs.filter }}
+          PAGE: ${{ inputs.page }}
+          EXAMPLES: ${{ inputs.examples }}
