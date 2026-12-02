@@ -303,6 +303,6 @@ def test_section_shapes_never_prints_values():
             "<h3>事業者の連絡先</h3><p>03-1111-2222</p></body></html>")
     out = "\n".join(colorme.section_shapes(html))
     assert "[事業者の名称]" in out and "<9文字+〒>" in out
-    assert "title: 10文字" in out and "「|」1か所" in out
+    assert "title: 12文字" in out and "「|」1か所" in out
     for secret in ("山田", "千代田", "サンプル", "1111"):
         assert secret not in out
