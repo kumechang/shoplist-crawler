@@ -1,0 +1,52 @@
+name: base-stats
+
+# BASE の取得済みデータで、列ごとに「同じ値がどれだけあるか」を数える(診断用・手動実行のみ)。
+# 出力は件数だけ(会社名・住所・氏名・電話・メールの値そのものは出さない)。本番のDBは更新しない。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  stats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      WORKFLOW_FILE: base.yml
+      ARTIFACT_NAME: base-data
+      ENC_FILE: base.db.enc
+      DB_FILE: base.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Restore the DB
+        run: scripts/restore_db.sh
+      - name: Count duplicates (counts only)
+        run: |
+          shoplist --db base.db export --site base --out base.csv
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import csv, collections
+          rows = list(csv.DictReader(open("base.csv", encoding="utf-8")))
+          print(f"行数 {len(rows)}")
+          for col in ["会社名（商号）", "郵便番号", "住所", "運営責任者", "お問い合わせ電話番号", "お問い合わせメールアドレス", "ストア名"]:
+              vals = [r[col].strip() for r in rows if r[col].strip()]
+              c = collections.Counter(vals)
+              top = [n for _, n in c.most_common(3)]
+              print(f"{col}: 値あり {len(vals)} / 種類 {len(c)} / 最多の値が {top[0] if top else 0} 件 / 上位3つ {top}")
+          pair = collections.Counter((r["住所"].strip(), r["お問い合わせ電話番号"].strip()) for r in rows if r["住所"].strip())
+          addr = collections.Counter(r["住所"].strip() for r in rows if r["住所"].strip())
+          top_addr = addr.most_common(1)[0][0] if addr else None
+          same = [r for r in rows if r["住所"].strip() == top_addr]
+          print(f"最多の住所と同じ住所の行: {len(same)} 件 (うち 運営責任者あり {sum(1 for r in same if r['運営責任者'].strip())} / 電話あり {sum(1 for r in same if r['お問い合わせ電話番号'].strip())} / メールあり {sum(1 for r in same if r['お問い合わせメールアドレス'].strip())})")
+          others = [r for r in rows if r["住所"].strip() and r["住所"].strip() != top_addr]
+          print(f"それ以外の住所の行: {len(others)} 件 (住所の種類 {len(set(r['住所'].strip() for r in others))})")
+          PY
