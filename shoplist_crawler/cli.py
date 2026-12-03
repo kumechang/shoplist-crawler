@@ -498,6 +498,23 @@ def cmd_colorme_diagnose(args) -> int:
     return 0
 
 
+def cmd_shopify_requeue(args) -> int:
+    """パーサーを改良したあとに、読み取れた項目が少ない店舗(会社名か住所が無い)を、取り直しの対象(未取得)に戻す。"""
+    conn = db.connect(args.db)
+    n = 0
+    for sid, raw in conn.execute("SELECT seller_id, raw_json FROM sellers WHERE status='ok'").fetchall():
+        try:
+            seller = json.loads(raw or "{}")
+        except ValueError:
+            seller = {}
+        if not seller.get("businessKind") or not seller.get("companyAddress"):
+            conn.execute("UPDATE sellers SET status=NULL WHERE seller_id=?", (sid,))
+            n += 1
+    conn.commit()
+    print(f"会社名か住所が無い店舗 {n} 件を、取り直しの対象に戻しました")
+    return 0
+
+
 def cmd_shopify_diagnose(args) -> int:
     """診断用: Shopify で、会社名・住所が読み取れていない日本語のページの形を調べる(値は出さず、種類と文字数だけ)。"""
     import collections
@@ -852,6 +869,8 @@ def build_parser() -> argparse.ArgumentParser:
     wd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル")
     wd.set_defaults(func=cmd_wix_discover)
 
+    srq = sub.add_parser("shopify-requeue", help="Shopify で、会社名か住所が無い店舗を取り直しの対象に戻す(パーサー改良後)")
+    srq.set_defaults(func=cmd_shopify_requeue)
     sdg2 = sub.add_parser("shopify-diagnose", help="Shopify で、会社名・住所が読み取れていない日本語のページの形を調べる(診断用)")
     sdg2.add_argument("--limit", type=int, default=15, help="表示する店舗数")
     sdg2.add_argument("--lines", type=int, default=30, help="1店舗あたり、表示する行数")

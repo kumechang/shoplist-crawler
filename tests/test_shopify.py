@@ -84,3 +84,40 @@ def test_english_labels():
     assert s["businessKind"] == "Test Ltd"
     assert s["companyAddress"] == "1 High Street, London"
     assert s["contactMail"] == "hello@test.example"
+
+
+def _page(body: str) -> str:
+    return f'<html><head><meta property="og:site_name" content="テスト店"></head><body><div class="shopify-policy__body">{body}</div></body></html>'
+
+
+def test_parse_legal_label_only_multiline_values():
+    html = _page("<p>販売業者</p><p>株式会社テスト</p><p>所在地</p><p>〒150-0001</p><p>東京都渋谷区神宮前1-2-3</p>"
+                 "<p>電話番号</p><p>03-1234-5678</p><p>メールアドレス</p><p>info@example.com</p>")
+    r = shopify.parse_legal(html)
+    assert r["businessKind"] == "株式会社テスト"
+    assert r["companyPost"] == "150-0001"
+    assert r["companyAddress"] == "東京都渋谷区神宮前1-2-3"
+    assert r["contactTel"] == "03-1234-5678"
+    assert r["contactMail"] == "info@example.com"
+
+
+def test_parse_legal_address_and_tel_on_one_line():
+    html = _page("<p>販売業者：株式会社テスト</p><p>所在地：〒150-0001 東京都渋谷区神宮前1-2-3 TEL 03-1234-5678</p>")
+    r = shopify.parse_legal(html)
+    assert r["companyPost"] == "150-0001"
+    assert r["companyAddress"] == "東京都渋谷区神宮前1-2-3"
+    assert r["contactTel"] == "03-1234-5678"
+
+
+def test_parse_legal_representative_block():
+    html = _page("<p>運営統括責任者</p><p>代表取締役 山田 太郎</p><p>販売業者：株式会社テスト</p>")
+    r = shopify.parse_legal(html)
+    assert "山田" in r["contactPerson"]
+
+
+def test_parse_legal_unlabeled_company_and_address():
+    html = _page("<p>株式会社テスト</p><p>〒150-0001 東京都渋谷区神宮前1-2-3</p><p>03-1234-5678</p><p>info@example.com</p>")
+    r = shopify.parse_legal(html)
+    assert r["businessKind"] == "株式会社テスト"
+    assert r["companyPost"] == "150-0001"
+    assert r["contactTel"] == "03-1234-5678"

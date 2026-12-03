@@ -143,23 +143,42 @@ def parse_legal(html: str, whole: bool = False) -> dict | None:
         vals = [inline] if inline else []
         j = i + 1
         # 値が次の行にある書式(項目名だけの行)。住所は、郵便番号だけの行のあとに本体が続く書式もあるので、2行まで。次の項目名が出たら止める
-        need = 2 if key == "companyAddress" else 1
-        if inline and key == "companyAddress" and not re.search(r"[都道府県市区町村郡]", inline):
-            need = 2
-        elif inline:
+        need = {"companyAddress": 3, "contactTel": 2, "contactMail": 2}.get(key, 1)
+        if inline:
             need = 0
-        while j < len(lines) and len(vals) < need and not _label_of(lines[j]):
+            if key == "companyAddress" and not re.search(r"[都道府県市区町村郡]", inline):
+                need = 3  # 郵便番号だけ・建物名だけ、の書式
+        # 「運営統括責任者」だけの行のあとに「代表取締役 〇〇」と続く書式: 次の行が役職名の項目なら、その値を使う
+        if key == "contactPerson" and not inline and j < len(lines):
+            nxt = _label_of(lines[j])
+            if nxt and _KEY.get(nxt[0]) == "contactPerson" and nxt[1]:
+                vals.append(nxt[1])
+                j += 1
+        while j < len(lines) and len(vals) < max(need, 0) and not _label_of(lines[j]):
             vals.append(lines[j])
             j += 1
+            if key == "companyAddress" and re.search(r"[都道府県市区町村郡]", " ".join(vals)) and len(vals) >= 2:
+                break
         if key and key not in values and vals:
             values[key] = vals
         i = max(j, i + 1)
     seller: dict = {}
     if values.get("businessKind"):
         seller["businessKind"] = values["businessKind"][0]
+    elif bounded:
+        for ln in lines:
+            if len(ln) <= 40 and re.search(r"株式会社|有限会社|合同会社|合資会社|一般社団法人", ln) and not _label_of(ln):
+                seller["businessKind"] = ln
+                break
     if values.get("contactPerson"):
         seller["contactPerson"] = values["contactPerson"][0]
     addr_text = " ".join(values.get("companyAddress", []))
+    if not addr_text and bounded:
+        # 項目名のない書式: 〒や都道府県を含む、短めの行を住所とみなす
+        for ln in lines:
+            if len(ln) <= 120 and (("〒" in ln and _POSTAL.search(ln)) or re.search(r"(?:北海道|東京都|(?:京都|大阪)府|[^\s]{2,3}県)[^\s]{1,6}[市区町村郡]", ln)):
+                addr_text = ln
+                break
     if values.get("companyPost"):
         addr_text = values["companyPost"][0] + " " + addr_text
     m = _POSTAL.search(addr_text)
@@ -167,11 +186,21 @@ def parse_legal(html: str, whole: bool = False) -> dict | None:
         seller["companyPost"] = f"{m.group(1)}-{m.group(2)}"
         addr_text = (addr_text[:m.start()] + " " + addr_text[m.end():]).strip()
     addr_text = re.sub(r"\s+", " ", addr_text).strip(" ,、")
-    if addr_text:
-        seller["companyAddress"] = addr_text
-    tel = colorme._PHONE.search(" ".join(values.get("contactTel", [])))
+    # 住所の行に電話が続いている書式(「〒… 住所 TEL …」)は、住所から電話の部分を外す
+    tel_src = " ".join(values.get("contactTel", []))
+    if not colorme._PHONE.search(tel_src) and bounded:
+        # 電話の項目名が無い/空のとき: 住所の行や、FAX以外の行から探す
+        for ln in [addr_text] + [x for x in lines if not re.match(r"\s*(?:FAX|ファックス|Fax)", x)]:
+            if colorme._PHONE.search(ln):
+                tel_src = ln
+                break
+    tel = colorme._PHONE.search(tel_src)
+    if tel and tel.group(0) in addr_text:
+        addr_text = re.sub(r"\s*(?:TEL|Tel|電話(?:番号)?)?\s*[:：]?\s*" + re.escape(tel.group(0)) + r".*$", "", addr_text).strip()
     if tel:
         seller["contactTel"] = tel.group(0)
+    if addr_text:
+        seller["companyAddress"] = addr_text.strip(" ,、")
     mail = colorme._EMAIL.search(" ".join(values.get("contactMail", []))) or (colorme._EMAIL.search(" ".join(lines)) if bounded else None)
     if mail:
         seller["contactMail"] = mail.group(0)

@@ -38,6 +38,10 @@ on:
         description: "取得からこの日数が経った店舗を更新チェックする"
         type: string
         default: "30"
+      requeue_incomplete:
+        description: "会社名か住所が無い店舗を、取り直しの対象に戻す(パーサーを改良したあとに1回だけ)"
+        type: boolean
+        default: false
       force_s3_upload:
         description: "集め終わっていなくても、いまのホスト一覧をS3にアップロードする(動作確認用)"
         type: boolean
@@ -90,6 +94,9 @@ jobs:
           [ -n "$DB_PASSPHRASE" ] || { echo "::error::Secret DB_PASSPHRASE が未設定です"; exit 1; }
       - name: Restore DB from previous run
         run: scripts/restore_db.sh
+      - name: Requeue incomplete shops
+        if: inputs.requeue_incomplete
+        run: shoplist --db shopify.db shopify-requeue
       # ① ホスト一覧づくり(Common Crawl の索引。時間が来たら、進捗を保存して、次の工程へ)
       - name: "① Discover shop hosts (Common Crawl index)"
         id: discover
