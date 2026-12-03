@@ -233,3 +233,10 @@ shoplist --db aupay.db export --site aupay --out aupay.csv    # Yahoo と同じ1
 ```bash
 pytest
 ```
+
+
+## 並列実行(シャード)
+
+- **Yahoo(crawl)**: ①の発見を、Client ID の数(いまは3つ。Secret `YAHOO_APP_ID` / `YAHOO_APP_ID_2` / `YAHOO_APP_ID_3`)に分けて並列に動かします。カテゴリーを順番に3つへ割り振り(`collect-categories --shard 番号/全体の数`)、IDごとに別のジョブが動きます。APIの回数制限は、IDごとにかかるためです。②③(店舗のページの取得)は別のジョブ、最後に `merge-db` で1つのDBに統合します。試験は、手動実行の `dry_run`(本番のデータ・S3・連続実行に影響しません)。
+- **Color Me Shop / BASE / Shopify**: ①(Common Crawl の索引。共有の無料サービスなので、並列にしない)のあと、②③(各店舗のページの取得)を3つのシャードに分けて並列に動かします(`fetch` / `refresh` の `--shard`)。アクセス先は店舗ごとに別のホストですが、同じサービスの基盤なので、取得の間隔は、シャードごとに従来と同じです(全体では3倍のペース)。
+- シャード数を変えるときは、ワークフローの `SHARDS` と、`matrix.shard` の数を合わせます。

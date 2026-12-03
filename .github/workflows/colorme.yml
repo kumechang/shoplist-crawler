@@ -52,50 +52,47 @@ concurrency:
   group: colorme
   cancel-in-progress: false
 
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+  CRAWLS: ${{ inputs.crawls || '6' }}
+  COLLECT_MINUTES: ${{ inputs.collect_minutes || '90' }}
+  LIMIT: ${{ inputs.limit || '5000' }}
+  REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
+  REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
+  CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
+  # restore_db.sh に渡す(他のサイトとは別のArtifact・ファイル名)
+  WORKFLOW_FILE: colorme.yml
+  ARTIFACT_NAME: colorme-data
+  ENC_FILE: colorme.db.enc
+  DB_FILE: colorme.db
+  SHARDS: "3" # 取得(②③)のシャード数。下の matrix.shard の数に合わせる
+
+# 構成(1回の実行 = 最大約6時間): ①は Common Crawl の索引(共有の無料サービス)を使うので、並列にせず1つ。
+# ②③(各店舗のページの取得)は、店舗を3つに分けて、並列に動かす。最後に、結果を1つのDBに統合する。
 jobs:
-  colorme:
+  discover:
+    name: "① Discover shop hosts"
     runs-on: ubuntu-latest
     timeout-minutes: 355
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
-      CRAWLS: ${{ inputs.crawls || '6' }}
-      COLLECT_MINUTES: ${{ inputs.collect_minutes || '90' }}
-      LIMIT: ${{ inputs.limit || '5000' }}
-      REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
-      REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
-      CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
-      # restore_db.sh に渡す(他のサイトとは別のArtifact・ファイル名)
-      WORKFLOW_FILE: colorme.yml
-      ARTIFACT_NAME: colorme-data
-      ENC_FILE: colorme.db.enc
-      DB_FILE: colorme.db
+    outputs:
+      index_errors: ${{ steps.discover.outputs.index_errors }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-
       - run: pip install .
-
       - name: Check secrets
         run: |
-          if [ -z "$DB_PASSPHRASE" ]; then
-            echo "::error::Secret DB_PASSPHRASE が未設定です(進捗DBを暗号化して保存するために必須)"
-            exit 1
-          fi
-
+          [ -n "$DB_PASSPHRASE" ] || { echo "::error::Secret DB_PASSPHRASE が未設定です"; exit 1; }
       - name: Restore DB from previous run
         run: scripts/restore_db.sh
-
       # ① ホスト一覧づくり(Common Crawl の索引。時間が来たら、進捗を保存して、次の工程へ)
       - name: "① Discover shop hosts (Common Crawl index)"
         id: discover
-        # 503などで止められたときは失敗になるが、集めた分は保存されている(次の実行は起動しない)
-        continue-on-error: true
         timeout-minutes: 110
         run: |
           rc=0
@@ -105,21 +102,109 @@ jobs:
             echo "index_errors=true" >> "$GITHUB_OUTPUT"
             echo "::warning::索引のエラーで中断しました(次の実行でやり直します)"
           elif [ "$rc" -ne 0 ]; then exit "$rc"; fi
+      - name: Pack
+        if: always() && hashFiles('colorme.db') != ''
+        run: |
+          mkdir -p out
+          scripts/crypt.sh enc colorme.db out/disc.db.enc
+          if [ -f discover.done ]; then echo done > out/discover.done; fi
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('out/disc.db.enc') != ''
+        with:
+          name: disc-db
+          path: out/
+          retention-days: 2
 
-      # ② 新店舗の情報取得(2秒おき)。INTで打ち切っても取得済み分は保存済みで、次回は続きから
+  fetch:
+    name: "② ③ Fetch and refresh (shard ${{ matrix.shard }})"
+    needs: discover
+    if: ${{ !cancelled() }}  # ①が途中で失敗しても、そこまでの結果で取得を進める
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Check secrets
+        run: |
+          [ -n "$DB_PASSPHRASE" ] || { echo "::error::Secret DB_PASSPHRASE が未設定です"; exit 1; }
+      # この実行の①が作ったDB(前回の保存データ + 新しく見つけたホスト)を使う。無ければ、前回の保存データ
+      - name: Get the DB
+        run: |
+          if gh run download "$GITHUB_RUN_ID" -n disc-db -D dl >/dev/null 2>&1; then
+            scripts/crypt.sh dec dl/disc.db.enc colorme.db
+          else
+            scripts/restore_db.sh
+          fi
+      # ② 新店舗の情報取得。INTで打ち切っても取得済み分は保存済みで、次回は続きから(担当の店舗だけ)
       - name: "② Fetch info of new shops"
-        id: fetch
-        if: ${{ !cancelled() }}
         timeout-minutes: 185
         run: |
-          timeout -s INT 10500 shoplist --db colorme.db fetch --site colorme --limit "$LIMIT" || [ $? -eq 124 ]
-
-      # ③ 既存店舗の更新チェック
+          timeout -s INT 10500 shoplist --db colorme.db fetch --site colorme --shard "${{ matrix.shard }}/$SHARDS" --limit "$LIMIT" || [ $? -eq 124 ]
+      # ③ 既存店舗の更新チェック(担当の店舗だけ)
       - name: "③ Refresh existing shops"
         if: ${{ !cancelled() }}
         timeout-minutes: 60
         run: |
-          timeout -s INT 3000 shoplist --db colorme.db refresh --site colorme --older-than-days "$REFRESH_DAYS" --limit "$REFRESH_LIMIT" || [ $? -eq 124 ]
+          timeout -s INT 3000 shoplist --db colorme.db refresh --site colorme --shard "${{ matrix.shard }}/$SHARDS" --older-than-days "$REFRESH_DAYS" --limit "$REFRESH_LIMIT" || [ $? -eq 124 ]
+      - name: Pack
+        if: always() && hashFiles('colorme.db') != ''
+        run: |
+          mkdir -p out
+          scripts/crypt.sh enc colorme.db out/fetch.db.enc
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('out/fetch.db.enc') != ''
+        with:
+          name: fetch-${{ matrix.shard }}
+          path: out/
+          retention-days: 2
+
+  merge:
+    name: Merge, export and chain
+    needs: [discover, fetch]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Check secrets
+        run: |
+          [ -n "$DB_PASSPHRASE" ] || { echo "::error::Secret DB_PASSPHRASE が未設定です"; exit 1; }
+      # この実行の①が作ったDB(前回の保存データ + 新しく見つけたホスト)を使う。無ければ、前回の保存データ
+      - name: Get the DB
+        run: |
+          if gh run download "$GITHUB_RUN_ID" -n disc-db -D dl >/dev/null 2>&1; then
+            scripts/crypt.sh dec dl/disc.db.enc colorme.db
+          else
+            scripts/restore_db.sh
+          fi
+      - name: Merge the results of this run
+        run: |
+          [ -f dl/discover.done ] && echo done > discover.done
+          sources=""
+          for i in $(seq 0 $((SHARDS - 1))); do
+            if gh run download "$GITHUB_RUN_ID" -n "fetch-$i" -D "dl/fetch-$i" >/dev/null 2>&1; then
+              scripts/crypt.sh dec "dl/fetch-$i/fetch.db.enc" "dl/fetch-$i.db"
+              sources="$sources dl/fetch-$i.db"
+              echo "fetch-$i を統合します"
+            else
+              echo "fetch-$i の結果はありません"
+            fi
+          done
+          [ -n "$sources" ] && shoplist --db colorme.db merge-db $sources
+          true
 
       - name: Export, encrypt
         if: always() && hashFiles('colorme.db') != ''
@@ -208,10 +293,10 @@ jobs:
           ${{ !cancelled()
           && env.CHAIN == 'true' && vars.COLORME_CHAIN != 'false'
           && steps.upload.outcome == 'success'
-          && steps.fetch.outcome != 'failure'
-          && steps.discover.outcome != 'failure' }}
+          && needs.fetch.result == 'success'
+          && needs.discover.result == 'success' }}
         env:
-          INDEX_ERRORS: ${{ steps.discover.outputs.index_errors }}
+          INDEX_ERRORS: ${{ needs.discover.outputs.index_errors }}
         run: |
           pending=$(shoplist --db colorme.db pending-count)
           if [ -f discover.done ]; then discovery="完了"; else discovery="継続中"; fi
