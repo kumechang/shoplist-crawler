@@ -504,6 +504,8 @@ def cmd_shopify_diagnose(args) -> int:
     conn = db.connect(args.db)
     errs = collections.Counter(r[0] or "" for r in conn.execute("SELECT substr(error,1,40) FROM sellers WHERE status='error'"))
     print("エラーの内訳(先頭40字): " + " / ".join(f"{k}: {n}" for k, n in errs.most_common(8)))
+    if args.vocab:
+        return _shopify_vocab(conn, args)
     rows = conn.execute("SELECT seller_id, status, raw_json FROM sellers WHERE status IN ('ok','error') ORDER BY seller_id").fetchall()
     cands = []
     for sid, status, raw in rows:
@@ -535,6 +537,42 @@ def cmd_shopify_diagnose(args) -> int:
         print(f"--- 店舗{shown}({kind}) 本文の行数 {len(lines)}")
         print("\n".join(shopify.body_shapes(r.text, count=args.lines)))
     print(f"調べた店舗 {scanned} 件 / 日本語のページ {shown} 件")
+    return 0
+
+
+def _shopify_vocab(conn, args) -> int:
+    """診断用: 取得済みの日本語ページで、短い行(項目名らしいもの)が何店舗で出てくるかを数える。
+    個人の名前などを出さないよう、6店舗以上に出てくる行だけを、数字・住所・メールを含まないものに限って表示する。"""
+    import collections
+    ids = [r[0] for r in conn.execute("SELECT seller_id FROM sellers WHERE status='ok' ORDER BY seller_id")]
+    step = max(1, len(ids) // args.vocab)
+    ids = ids[::step][: args.vocab]
+    session = new_session()
+    seen = collections.Counter()
+    pages = 0
+    for sid in ids:
+        time.sleep(args.delay * (1 + random.random() * 0.5))
+        try:
+            r = session.get(shopify.info_url(sid), timeout=30)
+        except requests.RequestException:
+            continue
+        if r.status_code != 200 or shopify._closed(r.text):
+            continue
+        lines = shopify.policy_lines(r.text)
+        if not re.search(r"[ぁ-んァ-ヶ一-龥]", " ".join(lines)):
+            continue
+        pages += 1
+        for t in {ln for ln in lines if len(ln) <= 16}:
+            seen[t] += 1
+    print(f"日本語のページ {pages} 件で集計")
+    shown = 0
+    for t, n in seen.most_common():
+        if n < 6 or shown >= 120:
+            break
+        if re.search(r"\d|@|〒|[都道府県市区町村]$", t):
+            continue
+        print(f"  {n:4d} 店舗: {t}")
+        shown += 1
     return 0
 
 
@@ -818,6 +856,7 @@ def build_parser() -> argparse.ArgumentParser:
     sdg2.add_argument("--limit", type=int, default=15, help="表示する店舗数")
     sdg2.add_argument("--lines", type=int, default=30, help="1店舗あたり、表示する行数")
     sdg2.add_argument("--delay", type=float, default=3.0)
+    sdg2.add_argument("--vocab", type=int, default=0, help="N店舗を取得して、短い行(項目名らしいもの)の出現数を数える(0なら、ページの形を表示)")
     sdg2.set_defaults(func=cmd_shopify_diagnose)
 
     ccp = sub.add_parser("cc-pages", help="Common Crawl の最新クロールで、各パターンに合うURLが索引に何ページあるかを調べる")

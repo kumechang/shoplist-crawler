@@ -10,6 +10,10 @@ on:
         description: "表示する店舗数"
         type: string
         default: "15"
+      vocab:
+        description: "0以外なら、その店舗数を取得して、項目名らしい短い行の出現数を数える"
+        type: string
+        default: "0"
 
 permissions:
   contents: read
@@ -35,6 +39,7 @@ jobs:
           cache: pip
       - run: pip install .
       - run: scripts/restore_db.sh
-      - run: shoplist --db shopify.db shopify-diagnose --limit "$LIMIT"
+      - run: shoplist --db shopify.db shopify-diagnose --limit "$LIMIT" --vocab "$VOCAB"
         env:
           LIMIT: ${{ inputs.limit }}
+          VOCAB: ${{ inputs.vocab }}
