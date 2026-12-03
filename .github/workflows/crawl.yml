@@ -33,6 +33,10 @@ on:
         description: "この日数より古い検索の進捗は検索し直して、新店舗を見つける"
         type: string
         default: "30"
+      dry_run:
+        description: "試験用: 本番の保存データ(Artifact)・S3・連続実行に影響させない。Client ID の2つ目・3つ目だけを使い、本番の実行と同時に動かせる"
+        type: boolean
+        default: false
       max_pass:
         description: "価格帯の分割を何パスまで進めるか(1〜7、0=最後まで)。空ならリポジトリ変数 YAHOO_MAX_PASS、それも無ければ 2(1周目は粗く、メジャーな店舗を先に)"
         type: string
@@ -43,62 +47,99 @@ permissions:
   actions: write # 前回のArtifactのダウンロードと、次の実行の起動(連続実行)のため
   id-token: write # AWS(S3)へのOIDC接続のため
 
-# 同時実行するとDBが食い違うので直列にする
+# 同時実行するとDBが食い違うので、実行は直列にする(試験用は別のグループ)。実行の中では、発見を3つのシャードで並列に動かす
 concurrency:
-  group: crawl
+  group: ${{ inputs.dry_run && 'crawl-dryrun' || 'crawl' }}
   cancel-in-progress: false
 
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+  SHARDS: "3" # 発見のシャード数(下の matrix.shard の数と、Client ID の数に合わせる)
+  COLLECT_MINUTES: ${{ inputs.collect_minutes || '300' }}
+  LIMIT: ${{ inputs.limit || '5000' }}
+  REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
+  REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
+  RECRAWL_DAYS: ${{ inputs.recrawl_days || '30' }}
+  MAX_PASS: ${{ inputs.max_pass || vars.YAHOO_MAX_PASS || '2' }}
+  SPLIT_FROM_PASS: ${{ vars.YAHOO_SPLIT_FROM_PASS || '3' }}  # 1周目(パス1〜2)は粗く取るので、並び順の追加は、パス3以降だけ
+  SPLIT_ITEMS: ${{ vars.YAHOO_SPLIT_ITEMS || '200' }}
+  SPLIT_SORTS: ${{ vars.YAHOO_SPLIT_SORTS || '+price,-price,-review_count' }}  # 無効にするには、リポジトリ変数 YAHOO_SPLIT_SORTS を none にする
+  # 以前の実行が引き継いでくる 13457(ファッションだけ)は、「すべて」として扱う(移行のための措置)。
+  ROOT_ID: ${{ (inputs.root_id == '13457' && 'all') || inputs.root_id || 'all' }}
+  # 定期実行(schedule)は連続実行する。手動実行は chain を true にしたときだけ
+  CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
+
+# 構成(1回の実行 = 最大約6時間):
+#   discover(3シャード) … ① 新店舗の発見。カテゴリーを3つに分け、Client ID ごとに別のシャードが動く(APIの回数制限は、IDごと)
+#   fetch              … ② 新店舗の情報取得 と ③ 既存店舗の更新(店舗のページへのアクセス。APIのIDは使わない)
+#   merge              … 前回の保存データに、上の4つの結果を統合して、CSV・S3・次の実行の起動まで行う
 jobs:
-  crawl:
+  discover:
+    name: "① Discover (shard ${{ matrix.shard }})"
     runs-on: ubuntu-latest
     timeout-minutes: 355  # GitHubホステッドランナーのジョブ上限は360分
+    strategy:
+      fail-fast: false
+      matrix:
+        # 試験用(dry_run)は、本番と同じIDを同時に使わないよう、2つ目・3つ目のIDのシャードだけ動かす
+        shard: ${{ fromJSON(inputs.dry_run && '[1, 2]' || '[0, 1, 2]') }}
     env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      YAHOO_APP_ID: ${{ secrets.YAHOO_APP_ID }}
-      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
-      COLLECT_MINUTES: ${{ inputs.collect_minutes || '300' }}
-      LIMIT: ${{ inputs.limit || '5000' }}
-      REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
-      REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
-      RECRAWL_DAYS: ${{ inputs.recrawl_days || '30' }}
-      MAX_PASS: ${{ inputs.max_pass || vars.YAHOO_MAX_PASS || '2' }}
-      SPLIT_FROM_PASS: ${{ vars.YAHOO_SPLIT_FROM_PASS || '3' }}  # 1周目(パス1〜2)は粗く取るので、並び順の追加は、パス3以降だけ
-      SPLIT_ITEMS: ${{ vars.YAHOO_SPLIT_ITEMS || '200' }}
-      SPLIT_SORTS: ${{ vars.YAHOO_SPLIT_SORTS || '+price,-price,-review_count' }}  # 無効にするには、リポジトリ変数 YAHOO_SPLIT_SORTS を none にする
-      # 以前の実行が引き継いでくる 13457(ファッションだけ)は、「すべて」として扱う(移行のための措置)。
-      # ファッションだけにしたいときは、ローカルで shoplist collect-categories --root-id 13457 を使う
-      ROOT_ID: ${{ (inputs.root_id == '13457' && 'all') || inputs.root_id || 'all' }}
-      # 定期実行(schedule)は連続実行する。手動実行は chain を true にしたときだけ
-      CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
+      YAHOO_APP_ID: ${{ (matrix.shard == 0 && secrets.YAHOO_APP_ID) || (matrix.shard == 1 && secrets.YAHOO_APP_ID_2) || secrets.YAHOO_APP_ID_3 }}
     steps:
       - name: Record job start
         run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
-
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
-
       - run: pip install .
-
       - name: Check secrets
         run: |
-          if [ -z "$DB_PASSPHRASE" ]; then
-            echo "::error::Secret DB_PASSPHRASE が未設定です(個人情報を含むDBを暗号化するために必須)"
-            exit 1
-          fi
-
+          [ -n "$DB_PASSPHRASE" ] || { echo "::error::Secret DB_PASSPHRASE が未設定です"; exit 1; }
+          [ -n "$YAHOO_APP_ID" ] || { echo "::error::シャード ${{ matrix.shard }} の Client ID(YAHOO_APP_ID / _2 / _3)が未設定です"; exit 1; }
       - name: Restore DB from previous run
-        id: restore
         run: scripts/restore_db.sh
+      # 担当のカテゴリーだけを検索する(カテゴリーを順番に3つへ割り振る)。進捗は、このシャードのDBに保存し、あとで統合する
+      - name: "① Discover new stores"
+        run: |
+          budget=$(( (JOB_START + 330*60 - $(date +%s)) / 60 ))
+          [ "$budget" -gt "$COLLECT_MINUTES" ] && budget=$COLLECT_MINUTES
+          [ "$budget" -lt 5 ] && budget=5
+          echo "発見に使う時間: ${budget}分(シャード ${{ matrix.shard }}/$SHARDS)"
+          shoplist collect-categories --shard "${{ matrix.shard }}/$SHARDS" --root-id "$ROOT_ID" --recrawl-days "$RECRAWL_DAYS" --max-pass "$MAX_PASS" --split-sorts "$SPLIT_SORTS" --split-items "$SPLIT_ITEMS" --split-from-pass "$SPLIT_FROM_PASS" --max-minutes "$budget" --done-file discover.done
+      # publicリポジトリのArtifactは誰でもダウンロードできるため、必ず暗号化したものだけを上げる
+      - name: Pack this shard
+        if: always() && hashFiles('shops.db') != ''
+        run: |
+          mkdir -p out
+          scripts/crypt.sh enc shops.db out/shard.db.enc
+          if [ -f discover.done ]; then echo done > out/discover.done; fi
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('out/shard.db.enc') != ''
+        with:
+          name: shard-${{ matrix.shard }}
+          path: out/
+          retention-days: 2
 
-      # 時間配分: ② と ③ は「やることがある分だけ」(未取得・更新対象の店舗がなくなれば、すぐ終わる)。
-      # ① 新店舗の発見は、そのあとの「残り時間をすべて」使う(上限はジョブの330分目まで。ジョブ自体の上限は360分)。
-      # ① を最後にしているのは、② ③ が空いた分の時間を、いちばん時間のかかる発見に回すため。
-
+  fetch:
+    name: "② ③ Fetch and refresh"
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Check secrets
+        run: |
+          [ -n "$DB_PASSPHRASE" ] || { echo "::error::Secret DB_PASSPHRASE が未設定です"; exit 1; }
+      - name: Restore DB from previous run
+        run: scripts/restore_db.sh
       # ② 新店舗の情報取得: まだ会社概要ページを取得していない店舗を取得する
       - name: "② Fetch info of new stores"
         id: fetch
@@ -106,29 +147,61 @@ jobs:
         timeout-minutes: 195
         run: |
           timeout -s INT 10800 shoplist fetch --limit "$LIMIT" || [ $? -eq 124 ]
-
       # ③ 既存店舗の情報更新: 取得から REFRESH_DAYS 日が経った店舗を古い順に取り直し、変更・閉店を記録する
       - name: "③ Refresh existing stores"
         if: ${{ !cancelled() }}  # ② が失敗しても続ける(アクセス制限でなければ動く)
         timeout-minutes: 105
         run: |
           timeout -s INT 5400 shoplist refresh --older-than-days "$REFRESH_DAYS" --limit "$REFRESH_LIMIT" || [ $? -eq 124 ]
-
-      # ① 新店舗の発見: カテゴリー×価格帯ごとに商品検索して店舗IDを集める(粗い価格帯を全カテゴリーで一巡してから、細かい価格帯へ)。
-      #    進捗はDBに保存され毎回続きから再開し、RECRAWL_DAYS より古い進捗は検索し直す(あとから増えた店舗を見つけるため)
-      - name: "① Discover new stores (uses the remaining time)"
-        id: discover
-        if: ${{ !cancelled() }}
-        # 回数制限(429)などで失敗しても、集めた分は保存されているので次のステップは続ける
-        continue-on-error: true
-        timeout-minutes: 340
+      - name: Pack
+        if: always() && hashFiles('shops.db') != ''
         run: |
-          budget=$(( (JOB_START + 330*60 - $(date +%s)) / 60 ))
-          [ "$budget" -gt "$COLLECT_MINUTES" ] && budget=$COLLECT_MINUTES
-          [ "$budget" -lt 5 ] && budget=5
-          echo "発見に使う時間: ${budget}分"
-          shoplist collect-categories --root-id "$ROOT_ID" --recrawl-days "$RECRAWL_DAYS" --max-pass "$MAX_PASS" --split-sorts "$SPLIT_SORTS" --split-items "$SPLIT_ITEMS" --split-from-pass "$SPLIT_FROM_PASS" --max-minutes "$budget" --done-file discover.done
+          mkdir -p out
+          scripts/crypt.sh enc shops.db out/fetch.db.enc
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('out/fetch.db.enc') != ''
+        with:
+          name: fetch-db
+          path: out/
+          retention-days: 2
 
+  merge:
+    name: Merge, export and chain
+    needs: [discover, fetch]
+    if: ${{ !cancelled() }}  # 発見や取得が途中で失敗しても、そこまでの結果は統合して保存する
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Check secrets
+        run: |
+          [ -n "$DB_PASSPHRASE" ] || { echo "::error::Secret DB_PASSPHRASE が未設定です"; exit 1; }
+      - name: Restore DB from previous run (base)
+        run: scripts/restore_db.sh
+      - name: Merge the results of this run
+        run: |
+          mkdir -p dl
+          sources=""
+          for name in fetch-db shard-0 shard-1 shard-2; do
+            if gh run download "$GITHUB_RUN_ID" -n "$name" -D "dl/$name" >/dev/null 2>&1; then
+              scripts/crypt.sh dec "$(ls dl/$name/*.db.enc)" "dl/$name.db"
+              sources="$sources dl/$name.db"
+              echo "$name を統合します"
+            else
+              echo "$name の結果はありません"
+            fi
+          done
+          # fetch-db(取得結果)を先に、あとからシャード(新しい店舗)の順で統合する
+          [ -n "$sources" ] && shoplist merge-db $sources
+          # 全シャードの発見が最後まで終わったときだけ「発見完了」
+          all=true
+          for i in $(seq 0 $((SHARDS - 1))); do [ -f "dl/shard-$i/discover.done" ] || all=false; done
+          if [ "$all" = true ]; then echo done > discover.done; fi
       - name: Export, encrypt
         if: always() && hashFiles('shops.db') != ''
         run: |
@@ -142,15 +215,14 @@ jobs:
           scripts/crypt.sh enc changes.csv out/changes.csv.enc
           echo '### 進捗' >> "$GITHUB_STEP_SUMMARY"
           shoplist status >> "$GITHUB_STEP_SUMMARY"
-
       # publicリポジトリのArtifactは誰でもダウンロードできるため、必ず暗号化したものだけを上げる
       - uses: actions/upload-artifact@v4
         id: upload
         if: always() && hashFiles('out/shops.db.enc') != ''
         with:
-          name: shops-data
+          name: ${{ inputs.dry_run && 'shops-data-dryrun' || 'shops-data' }}
           path: out/
-          retention-days: 90
+          retention-days: ${{ inputs.dry_run && 2 || 90 }}
 
       # CSVをS3にアップロードする(実行のたびに上書き。収集の途中でも、そこまでの分を上げる)。
       #  shops/yahoo/yahoo_latest.csv … 11列の固定フォーマット / yahoo_full_latest.csv … 店舗ごとの詳細(発見日・情報取得日・最終変更日つき)
@@ -158,7 +230,7 @@ jobs:
       # S3に失敗しても、連続実行は止めない。CSVには個人情報が含まれるので、バケットは非公開にすること。
       - name: Check whether to upload the CSV to S3
         id: s3
-        if: always() && hashFiles('shops.csv') != ''
+        if: always() && !inputs.dry_run && hashFiles('shops.csv') != ''
         continue-on-error: true
         env:
           S3_BUCKET: ${{ vars.S3_BUCKET }}
@@ -204,10 +276,10 @@ jobs:
       - name: Start the next run right away if work remains
         if: >-
           ${{ !cancelled()
-          && env.CHAIN == 'true' && vars.CRAWL_CHAIN != 'false'
+          && !inputs.dry_run && env.CHAIN == 'true' && vars.CRAWL_CHAIN != 'false'
           && steps.upload.outcome == 'success'
-          && steps.fetch.outcome != 'failure'
-          && steps.discover.outcome != 'failure' }}
+          && needs.fetch.result == 'success'
+          && needs.discover.result == 'success' }}
         run: |
           pending=$(shoplist pending-count)
           if [ -f discover.done ]; then discovery="完了"; else discovery="継続中"; fi
