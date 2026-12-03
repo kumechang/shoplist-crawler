@@ -1,0 +1,40 @@
+name: shopify-diagnose
+
+# Shopify で、会社名・住所が読み取れていない日本語のページの形を調べる(手動実行のみ・診断用)。
+# 前回の保存データから、読み取れていない店舗を選び、特商法ページを3秒おきに1回ずつ取得して、各行の「形」(項目名・文字数・種類)だけを出す。
+# 値(会社名・住所・氏名・電話・メール)は出さない。本番のDBは更新しない。
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "表示する店舗数"
+        type: string
+        default: "15"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      WORKFLOW_FILE: shopify.yml
+      ARTIFACT_NAME: shopify-data
+      ENC_FILE: shopify.db.enc
+      DB_FILE: shopify.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - run: scripts/restore_db.sh
+      - run: shoplist --db shopify.db shopify-diagnose --limit "$LIMIT"
+        env:
+          LIMIT: ${{ inputs.limit }}

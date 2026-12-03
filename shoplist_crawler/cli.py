@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import random
 import re
@@ -497,6 +498,46 @@ def cmd_colorme_diagnose(args) -> int:
     return 0
 
 
+def cmd_shopify_diagnose(args) -> int:
+    """診断用: Shopify で、会社名・住所が読み取れていない日本語のページの形を調べる(値は出さず、種類と文字数だけ)。"""
+    import collections
+    conn = db.connect(args.db)
+    errs = collections.Counter(r[0] or "" for r in conn.execute("SELECT substr(error,1,40) FROM sellers WHERE status='error'"))
+    print("エラーの内訳(先頭40字): " + " / ".join(f"{k}: {n}" for k, n in errs.most_common(8)))
+    rows = conn.execute("SELECT seller_id, status, raw_json FROM sellers WHERE status IN ('ok','error') ORDER BY seller_id").fetchall()
+    cands = []
+    for sid, status, raw in rows:
+        if status == "error":
+            cands.append((sid, "error"))
+        elif raw:
+            seller = json.loads(raw)
+            if not (seller.get("businessKind") and seller.get("companyAddress")):
+                cands.append((sid, "ok(会社名か住所なし)"))
+    step = max(1, len(cands) // (args.limit * 4))
+    cands = cands[::step]
+    session = new_session()
+    shown = scanned = 0
+    for sid, kind in cands:
+        if shown >= args.limit or scanned >= args.limit * 6:
+            break
+        scanned += 1
+        time.sleep(args.delay * (1 + random.random() * 0.5))
+        try:
+            r = session.get(shopify.info_url(sid), timeout=30)
+        except requests.RequestException as e:
+            continue
+        if r.status_code != 200 or shopify._closed(r.text):
+            continue
+        lines = shopify.policy_lines(r.text)
+        if not re.search(r"[ぁ-んァ-ヶ一-龥]", " ".join(lines)):
+            continue  # 日本語でないページは対象外
+        shown += 1
+        print(f"--- 店舗{shown}({kind}) 本文の行数 {len(lines)}")
+        print("\n".join(shopify.body_shapes(r.text, count=args.lines)))
+    print(f"調べた店舗 {scanned} 件 / 日本語のページ {shown} 件")
+    return 0
+
+
 def cmd_colorme_hosts(args) -> int:
     """集めたホスト名を、1行1ホストのテキストに書き出す。"""
     conn = db.connect(args.db)
@@ -772,6 +813,12 @@ def build_parser() -> argparse.ArgumentParser:
     wd.add_argument("--filter", default="~languages:jpn", help="索引への追加の条件 (default: 日本語のページだけ。空文字で、すべて)")
     wd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル")
     wd.set_defaults(func=cmd_wix_discover)
+
+    sdg2 = sub.add_parser("shopify-diagnose", help="Shopify で、会社名・住所が読み取れていない日本語のページの形を調べる(診断用)")
+    sdg2.add_argument("--limit", type=int, default=15, help="表示する店舗数")
+    sdg2.add_argument("--lines", type=int, default=30, help="1店舗あたり、表示する行数")
+    sdg2.add_argument("--delay", type=float, default=3.0)
+    sdg2.set_defaults(func=cmd_shopify_diagnose)
 
     ccp = sub.add_parser("cc-pages", help="Common Crawl の最新クロールで、各パターンに合うURLが索引に何ページあるかを調べる")
     ccp.add_argument("--patterns", required=True, help="パターン(空白かカンマ区切り。例: '*.thebase.in *.base.shop')")
