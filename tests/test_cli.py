@@ -216,3 +216,71 @@ def test_collect_categories_max_pass_stops_coarse_and_writes_done(tmp_path, monk
     assert seen_levels == list(partition.PASS_LEVELS[:2])
     assert os.path.exists(done)
     assert "--max-pass" in capsys.readouterr().out
+
+
+def test_merge_db_adds_new_sellers_and_units_but_keeps_fetch_results(tmp_path):
+    main, other = str(tmp_path / "main.db"), str(tmp_path / "other.db")
+    m = db.connect(main)
+    db.add_ids(m, [("a", "A")])
+    m.execute("UPDATE sellers SET status='ok', raw_json='{}', fetched_at='2026-12-01T00:00:00+00:00' WHERE seller_id='a'")
+    db.set_unit(m, "u1", "done", 5)
+    m.commit()
+    o = db.connect(other)
+    db.add_ids(o, [("a", "A"), ("b", "B")])  # a は未取得のまま。b は新規
+    db.add_seller_categories(o, [("b", "食品")])
+    db.set_unit(o, "u2", "split", 9)
+    o.commit()
+    o.close()
+    r = db.merge_from(m, other)
+    assert r["added_sellers"] == 1
+    assert m.execute("SELECT status FROM sellers WHERE seller_id='a'").fetchone()[0] == "ok"  # 取得結果は変えない
+    assert m.execute("SELECT status FROM sellers WHERE seller_id='b'").fetchone()[0] is None
+    assert m.execute("SELECT category FROM seller_categories WHERE seller_id='b'").fetchone()[0] == "食品"
+    assert db.unit_state(m, "u2") == "split" and db.unit_state(m, "u1") == "done"
+
+
+def test_collect_categories_shard_takes_every_nth_target(tmp_path, monkeypatch, capsys):
+    from shoplist_crawler import categories
+    seen = []
+
+    class Fake:
+        def __init__(self, *a, **k):
+            self.new_sellers, self.saturated, self.deferred, self.max_level = 0, 0, 0, None
+            self.split_sorts, self.split_bonus = (), 0
+
+        def crawl(self, t):
+            seen.append(t)
+
+    monkeypatch.setattr(cli.partition, "Crawler", Fake)
+    monkeypatch.setattr(cli.categories, "resolve_targets", lambda *a, **k: list(range(10)))
+    base = ["--db", str(tmp_path / "s.db"), "collect-categories", "--appid", "X", "--delay", "0", "--max-pass", "1"]
+    assert cli.main(base + ["--shard", "1/3"]) == 0
+    assert sorted(set(seen)) == [1, 4, 7]
+    assert cli.main(base + ["--shard", "5/3"]) == 2
+
+
+def test_shards_partition_pending_and_refresh_without_overlap(tmp_path):
+    conn = db.connect(str(tmp_path / "s.db"))
+    db.add_ids(conn, [(f"s{n}", "") for n in range(30)])
+    parts = [set(db.pending_ids(conn, shard=(i, 3))) for i in range(3)]
+    assert sum(len(p) for p in parts) == 30 and not (parts[0] & parts[1]) and not (parts[1] | parts[0]) & parts[2]
+    old = "2020-01-01T00:00:00+00:00"
+    conn.execute("UPDATE sellers SET status='ok', fetched_at=?", (old,))
+    conn.commit()
+    rparts = [set(db.refresh_ids(conn, 30, shard=(i, 3))) for i in range(3)]
+    assert set().union(*rparts) == {f"s{n}" for n in range(30)} and sum(len(p) for p in rparts) == 30
+
+
+def test_merge_db_takes_newer_fetch_results_and_new_changes(tmp_path):
+    main, other = str(tmp_path / "main.db"), str(tmp_path / "other.db")
+    m, o = db.connect(main), db.connect(other)
+    for c in (m, o):
+        db.add_ids(c, [("a", "A")])
+    o.execute("UPDATE sellers SET status='ok', raw_json='{\"x\":1}', fetched_at='2026-12-02T00:00:00+00:00' WHERE seller_id='a'")
+    o.execute("INSERT INTO seller_changes(seller_id, changed_at, field, old_value, new_value) VALUES ('a','2026-12-02T00:00:00+00:00','住所','x','y')")
+    o.commit()
+    o.close()
+    db.merge_from(m, other)
+    db.merge_from(m, other)  # 2回統合しても、変更履歴が重複しない
+    assert m.execute("SELECT status, raw_json FROM sellers WHERE seller_id='a'").fetchone() == ("ok", '{"x":1}')
+    assert m.execute("SELECT COUNT(*) FROM seller_changes").fetchone()[0] == 1

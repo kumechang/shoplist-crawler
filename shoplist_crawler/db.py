@@ -203,8 +203,14 @@ def query_progress(conn: sqlite3.Connection, site: str) -> tuple[int, int]:
     ).fetchone()
 
 
-def pending_ids(conn: sqlite3.Connection, *, retry_errors: bool = False, limit: int | None = None) -> list[str]:
-    where = "status IS NULL" + (" OR status = 'error'" if retry_errors else "")
+def _shard_sql(shard: tuple[int, int] | None) -> str:
+    """並列に動かすとき、店舗を「番号/全体の数」で分担する条件(行番号の余り。店舗が増えても、既存の店舗の担当は変わらない)。"""
+    return f" AND (rowid % {int(shard[1])}) = {int(shard[0])}" if shard else ""
+
+
+def pending_ids(conn: sqlite3.Connection, *, retry_errors: bool = False, limit: int | None = None,
+                shard: tuple[int, int] | None = None) -> list[str]:
+    where = "(status IS NULL" + (" OR status = 'error'" if retry_errors else "") + ")" + _shard_sql(shard)
     sql = f"SELECT seller_id FROM sellers WHERE {where} ORDER BY discovered_at, seller_id"
     if limit:
         sql += f" LIMIT {int(limit)}"
@@ -219,12 +225,13 @@ def save_result(conn: sqlite3.Connection, seller_id: str, status: str, seller: d
     conn.commit()
 
 
-def refresh_ids(conn: sqlite3.Connection, older_than_days: float, *, limit: int | None = None) -> list[str]:
+def refresh_ids(conn: sqlite3.Connection, older_than_days: float, *, limit: int | None = None,
+                shard: tuple[int, int] | None = None) -> list[str]:
     """更新チェックの対象。取得が古い順。営業中(ok)は older_than_days 日、閉店・不明は4倍の間隔で再確認する。"""
     sql = (
         "SELECT seller_id FROM sellers WHERE "
-        "(status='ok' AND fetched_at < ?) OR (status IN ('closed','not_found') AND fetched_at < ?) "
-        "ORDER BY fetched_at, seller_id"
+        "((status='ok' AND fetched_at < ?) OR (status IN ('closed','not_found') AND fetched_at < ?))" + _shard_sql(shard) +
+        " ORDER BY fetched_at, seller_id"
     )
     if limit:
         sql += f" LIMIT {int(limit)}"
@@ -372,3 +379,53 @@ def sample_rows(conn: sqlite3.Connection, n: int = 5) -> list[dict]:
         row.update(to_row(json.loads(raw)))
         out.append(row)
     return out
+
+
+def merge_from(conn: sqlite3.Connection, other_path: str) -> dict[str, int]:
+    """別のDB(並列に動かしたシャードの結果)を、このDBに統合する。
+
+    - sellers: このDBに無い店舗を追加する。あるものは、相手のほうが新しく取得していれば、取得結果を取り込む
+    - seller_changes: 更新チェックの変更履歴のうち、まだ無いものを追加
+    - seller_categories: 無いものを追加
+    - crawl_units: 無い、または相手のほうが新しい進捗だけ取り込む(シャードごとに担当カテゴリーが別なので、衝突しない)
+    - category_targets: 無いものを追加(カテゴリー一覧のキャッシュ)
+    """
+    conn.execute("ATTACH DATABASE ? AS other", (other_path,))
+    try:
+        before = conn.execute("SELECT COUNT(*) FROM sellers").fetchone()[0]
+        other_cols = {r[1] for r in conn.execute("PRAGMA other.table_info(sellers)")}
+        cols = [c for c in ("seller_id", "api_name", "discovered_at", "fetched_at", "status", "error", "raw_json", "closed_at", "last_changed_at") if c in other_cols]
+        col_list = ", ".join(cols)
+        conn.execute(f"INSERT OR IGNORE INTO sellers({col_list}) SELECT {col_list} FROM other.sellers")
+        # 取得結果: 相手のほうが新しく取得した店舗は、取得結果を取り込む
+        conn.execute(
+            "UPDATE sellers SET "
+            "status=(SELECT o.status FROM other.sellers o WHERE o.seller_id=sellers.seller_id), "
+            "error=(SELECT o.error FROM other.sellers o WHERE o.seller_id=sellers.seller_id), "
+            "raw_json=(SELECT o.raw_json FROM other.sellers o WHERE o.seller_id=sellers.seller_id), "
+            "closed_at=(SELECT o.closed_at FROM other.sellers o WHERE o.seller_id=sellers.seller_id), "
+            "last_changed_at=(SELECT o.last_changed_at FROM other.sellers o WHERE o.seller_id=sellers.seller_id), "
+            "fetched_at=(SELECT o.fetched_at FROM other.sellers o WHERE o.seller_id=sellers.seller_id) "
+            "WHERE EXISTS (SELECT 1 FROM other.sellers o WHERE o.seller_id=sellers.seller_id AND o.fetched_at IS NOT NULL "
+            "AND (sellers.fetched_at IS NULL OR o.fetched_at > sellers.fetched_at))"
+        )
+        conn.execute(
+            "INSERT INTO seller_changes(seller_id, changed_at, field, old_value, new_value) "
+            "SELECT o.seller_id, o.changed_at, o.field, o.old_value, o.new_value FROM other.seller_changes o "
+            "WHERE NOT EXISTS (SELECT 1 FROM main.seller_changes m WHERE m.seller_id=o.seller_id AND m.changed_at=o.changed_at AND m.field=o.field)"
+        )
+        conn.execute("INSERT OR IGNORE INTO seller_categories(seller_id, category) SELECT seller_id, category FROM other.seller_categories")
+        conn.execute(
+            "INSERT OR REPLACE INTO crawl_units(unit, state, total, done_at) "
+            "SELECT o.unit, o.state, o.total, o.done_at FROM other.crawl_units o "
+            "LEFT JOIN main.crawl_units m ON m.unit=o.unit WHERE m.unit IS NULL OR o.done_at > m.done_at"
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO category_targets(root_id, category_id, depth, name, fetched_at) "
+            "SELECT root_id, category_id, depth, name, fetched_at FROM other.category_targets"
+        )
+        conn.commit()
+        added = conn.execute("SELECT COUNT(*) FROM sellers").fetchone()[0] - before
+    finally:
+        conn.execute("DETACH DATABASE other")
+    return {"added_sellers": added}

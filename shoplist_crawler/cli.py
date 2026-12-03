@@ -81,6 +81,15 @@ def cmd_collect_categories(args) -> int:
         print(f"カテゴリ一覧の取得に失敗: {e}", file=sys.stderr)
         return 3 if e.status == 429 else 1
     print(f"対象カテゴリ {len(targets)} 件 (root={args.root_id}, {args.depth}階層目まで)", flush=True)
+    if args.shard:  # 並列に動かすとき: 「番号/全体の数」(例: 1/3)で、カテゴリーを分担する(順番に割り振る)
+        try:
+            idx, total_shards = (int(x) for x in args.shard.split("/"))
+            assert 0 <= idx < total_shards
+        except (ValueError, AssertionError):
+            print(f"エラー: --shard は「番号/全体の数」(例: 0/3。番号は0から)で指定してください: {args.shard}", file=sys.stderr)
+            return 2
+        targets = targets[idx::total_shards]
+        print(f"このシャード({args.shard})の担当: {len(targets)} 件", flush=True)
     if args.list_only:
         for t in targets:
             print(f"{t.category_id}\t{t.depth}\t{t.name}")
@@ -498,12 +507,27 @@ def cmd_colorme_hosts(args) -> int:
     return 0
 
 
+def _parse_shard(text: str) -> tuple[int, int] | None:
+    """「番号/全体の数」(例: 1/3。番号は0から)。空なら分担しない。不正なら ValueError。"""
+    if not text:
+        return None
+    idx, total = (int(x) for x in text.split("/"))
+    if not 0 <= idx < total:
+        raise ValueError(text)
+    return idx, total
+
+
 def cmd_fetch(args) -> int:
     """② 新店舗の情報取得: まだ取得していない店舗の会社概要ページを取得する。"""
     conn = db.connect(args.db)
     fetch, default_delay, _ = _site(args)
-    targets = db.pending_ids(conn, retry_errors=args.retry_errors, limit=args.limit)
-    print(f"取得対象 {len(targets)} 件")
+    try:
+        shard = _parse_shard(args.shard)
+    except ValueError:
+        print(f"エラー: --shard は「番号/全体の数」(例: 0/3)で指定してください: {args.shard}", file=sys.stderr)
+        return 2
+    targets = db.pending_ids(conn, retry_errors=args.retry_errors, limit=args.limit, shard=shard)
+    print(f"取得対象 {len(targets)} 件" + (f" (シャード {args.shard})" if shard else ""))
     rc = _run_fetch_loop(conn, targets, _save_new, args.delay if args.delay is not None else default_delay, fetch)
     print(db.counts(conn))
     return rc
@@ -513,7 +537,12 @@ def cmd_refresh(args) -> int:
     """③ 既存店舗の情報更新: 取得から日数が経った店舗を取り直し、変更・閉店を記録する。"""
     conn = db.connect(args.db)
     fetch, default_delay, _ = _site(args)
-    targets = db.refresh_ids(conn, args.older_than_days, limit=args.limit)
+    try:
+        shard = _parse_shard(args.shard)
+    except ValueError:
+        print(f"エラー: --shard は「番号/全体の数」(例: 0/3)で指定してください: {args.shard}", file=sys.stderr)
+        return 2
+    targets = db.refresh_ids(conn, args.older_than_days, limit=args.limit, shard=shard)
     print(f"更新チェック対象 {len(targets)} 件 ({args.older_than_days:g}日より古い営業中の店舗 / 閉店・不明は4倍の間隔)")
     rc = _run_fetch_loop(conn, targets, _save_refresh, args.delay if args.delay is not None else default_delay, fetch)
     print(db.counts(conn))
@@ -640,6 +669,19 @@ def cmd_anamall_diagnose(args) -> int:
     return 0
 
 
+def cmd_merge_db(args) -> int:
+    """並列に動かしたシャードのDBを、--db に統合する。"""
+    conn = db.connect(args.db)
+    for path in args.source:
+        if not os.path.exists(path):
+            print(f"{path}: ファイルがないので飛ばします", file=sys.stderr)
+            continue
+        r = db.merge_from(conn, path)
+        print(f"{path}: 新規店舗 {r['added_sellers']} 件を統合しました")
+    print(db.counts(conn))
+    return 0
+
+
 def cmd_status(args) -> int:
     conn = db.connect(args.db)
     print(db.counts(conn))
@@ -673,6 +715,7 @@ def build_parser() -> argparse.ArgumentParser:
     cc.add_argument("--recrawl-days", type=float, default=30,
                     help="この日数より古い検索の進捗は検索し直して、新しい店舗を見つける (default: 30, 0=やり直さない)")
     cc.add_argument("--split-sorts", default="", help="件数が多くて分割する範囲で、先頭1ページだけ追加で取る並び順(カンマ区切り。例: '+price,-price,-review_count')。空=追加しない")
+    cc.add_argument("--shard", default="", help="並列に動かすときの分担「番号/全体の数」(例: 0/3)。カテゴリーを順番に割り振る (default: 分担しない)")
     cc.add_argument("--split-from-pass", type=int, default=1, help="--split-sorts / --split-items を使い始めるパス(1=最初から。例: 3=パス3以降だけ) (default: 1)")
     cc.add_argument("--split-items", type=int, default=0, help="件数が多くて分割する範囲で、並び順ごとに取る商品数(0=先頭1ページだけ。例: 200)")
     cc.add_argument("--max-pass", type=int, default=0,
@@ -681,6 +724,10 @@ def build_parser() -> argparse.ArgumentParser:
     cc.add_argument("--done-file", help="全カテゴリの検索が最後まで終わったときだけ、このファイルを作る(連続実行の判断用)")
     cc.add_argument("--list-only", action="store_true", help="対象カテゴリーを表示するだけ(商品検索はしない)")
     cc.set_defaults(func=cmd_collect_categories)
+
+    md = sub.add_parser("merge-db", help="並列に動かしたシャードのDBを、--db に統合する")
+    md.add_argument("source", nargs="+", help="統合するDBファイル")
+    md.set_defaults(func=cmd_merge_db)
 
     au = sub.add_parser("aupay-discover", help="au PAY マーケットの店舗を、店舗名検索(1文字ずつ)で集める")
     au.add_argument("--delay", type=float, default=aupay.DEFAULT_DELAY, help="リクエスト間隔(秒)")
@@ -763,6 +810,7 @@ def build_parser() -> argparse.ArgumentParser:
     f = sub.add_parser("fetch", help="未取得の店舗の会社概要ページを取得する")
     f.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="取得先のモール (default: yahoo)")
     f.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒 / base=3秒 / shopify=3秒 / wix=3秒)")
+    f.add_argument("--shard", default="", help="並列に動かすときの分担「番号/全体の数」(例: 0/3) (default: 分担しない)")
     f.add_argument("--limit", type=int, help="今回取得する最大件数")
     f.add_argument("--retry-errors", action="store_true", help="前回エラーだった店舗も再取得")
     f.set_defaults(func=cmd_fetch)
@@ -771,6 +819,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--older-than-days", type=float, default=30, help="取得からこの日数が経った店舗が対象 (default: 30)")
     r.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="取得先のモール (default: yahoo)")
     r.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒 / base=3秒 / shopify=3秒 / wix=3秒)")
+    r.add_argument("--shard", default="", help="並列に動かすときの分担「番号/全体の数」(例: 0/3) (default: 分担しない)")
     r.add_argument("--limit", type=int, help="今回チェックする最大件数")
     r.set_defaults(func=cmd_refresh)
 
