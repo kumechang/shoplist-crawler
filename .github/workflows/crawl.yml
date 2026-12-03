@@ -63,6 +63,7 @@ jobs:
       REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
       RECRAWL_DAYS: ${{ inputs.recrawl_days || '30' }}
       MAX_PASS: ${{ inputs.max_pass || vars.YAHOO_MAX_PASS || '2' }}
+      SPLIT_FROM_PASS: ${{ vars.YAHOO_SPLIT_FROM_PASS || '3' }}  # 1周目(パス1〜2)は粗く取るので、並び順の追加は、パス3以降だけ
       SPLIT_ITEMS: ${{ vars.YAHOO_SPLIT_ITEMS || '200' }}
       SPLIT_SORTS: ${{ vars.YAHOO_SPLIT_SORTS || '+price,-price,-review_count' }}  # 無効にするには、リポジトリ変数 YAHOO_SPLIT_SORTS を none にする
       # 以前の実行が引き継いでくる 13457(ファッションだけ)は、「すべて」として扱う(移行のための措置)。
@@ -126,7 +127,7 @@ jobs:
           [ "$budget" -gt "$COLLECT_MINUTES" ] && budget=$COLLECT_MINUTES
           [ "$budget" -lt 5 ] && budget=5
           echo "発見に使う時間: ${budget}分"
-          shoplist collect-categories --root-id "$ROOT_ID" --recrawl-days "$RECRAWL_DAYS" --max-pass "$MAX_PASS" --split-sorts "$SPLIT_SORTS" --split-items "$SPLIT_ITEMS" --max-minutes "$budget" --done-file discover.done
+          shoplist collect-categories --root-id "$ROOT_ID" --recrawl-days "$RECRAWL_DAYS" --max-pass "$MAX_PASS" --split-sorts "$SPLIT_SORTS" --split-items "$SPLIT_ITEMS" --split-from-pass "$SPLIT_FROM_PASS" --max-minutes "$budget" --done-file discover.done
 
       - name: Export, encrypt
         if: always() && hashFiles('shops.db') != ''

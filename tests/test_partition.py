@@ -192,3 +192,19 @@ def test_split_items_fetches_more_than_one_page_on_split_ranges(monkeypatch, tmp
     n1 = conn.execute("SELECT COUNT(*) FROM sellers").fetchone()[0]
     assert n1 == 200  # 人気順の先頭200件ぶん(4リクエスト)
     assert shop2.calls == 4 and shop1.calls == 1
+
+
+def test_split_options_can_be_switched_off_per_pass(monkeypatch, tmp_path):
+    items = [(n, f"s{n}", 500) for n in range(1500)]
+    conn, crawler, shop = run(monkeypatch, tmp_path, items, max_level=0, split_items=200, split_sorts=("+price",))
+    on_calls = shop.calls
+    (tmp_path / "b").mkdir()
+    conn2 = db.connect(str(tmp_path / "b" / "t.db"))
+    shop2 = FakeShop(items)
+    monkeypatch.setattr(api, "get_with_retry", shop2.get)
+    c2 = partition.Crawler(conn2, None, "APPID", delay=0, sleep=lambda s: None, log=lambda m: None,
+                           max_level=0, split_items=200, split_sorts=("+price",))
+    c2.split_active = False
+    c2.crawl(TARGET)
+    assert on_calls == 8  # 人気順4 + 価格順4
+    assert shop2.calls == 1  # 切ったときは、先頭1ページだけ

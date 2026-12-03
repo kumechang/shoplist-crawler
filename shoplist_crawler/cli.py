@@ -97,6 +97,7 @@ def cmd_collect_categories(args) -> int:
         levels = partition.PASS_LEVELS[: args.max_pass] if args.max_pass else partition.PASS_LEVELS
         for n, level in enumerate(levels, 1):
             crawler.max_level, crawler.deferred = level, 0
+            crawler.split_active = n >= args.split_from_pass  # 並び順の追加・件数の増加は、このパス以降だけ
             scope = "無制限(最後まで)" if level is None else f"{level}段階目まで"
             print(f"=== パス {n}/{len(partition.PASS_LEVELS)}: 価格帯の分割は{scope} ===", flush=True)
             for i, t in enumerate(targets, 1):
@@ -672,6 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
     cc.add_argument("--recrawl-days", type=float, default=30,
                     help="この日数より古い検索の進捗は検索し直して、新しい店舗を見つける (default: 30, 0=やり直さない)")
     cc.add_argument("--split-sorts", default="", help="件数が多くて分割する範囲で、先頭1ページだけ追加で取る並び順(カンマ区切り。例: '+price,-price,-review_count')。空=追加しない")
+    cc.add_argument("--split-from-pass", type=int, default=1, help="--split-sorts / --split-items を使い始めるパス(1=最初から。例: 3=パス3以降だけ) (default: 1)")
     cc.add_argument("--split-items", type=int, default=0, help="件数が多くて分割する範囲で、並び順ごとに取る商品数(0=先頭1ページだけ。例: 200)")
     cc.add_argument("--max-pass", type=int, default=0,
                     help=f"価格帯の分割を何パスまで進めるか(1〜{len(partition.PASS_LEVELS)})。0=最後まで。粗く取り切ったら発見完了とする (default: 0)")

@@ -57,6 +57,7 @@ class Crawler:
         self.new_sellers = 0
         self.split_sorts = tuple(split_sorts)  # 分割する範囲で、先頭1ページだけ追加で取る並び順(人気順以外の店舗も拾う)
         self.split_items = split_items  # 分割する範囲で、並び順ごとに取る商品数(0=先頭1ページだけ)
+        self.split_active = True  # False の間は、split_sorts / split_items を使わない(パスごとに切り替える)
         self.split_bonus = 0  # 追加の並び順で増えた店舗数(効果の確認用)
         self.saturated = 0  # 同価格の商品が999件超で、並び順の違いで集めた価格帯の数
 
@@ -79,7 +80,7 @@ class Crawler:
                     if sid:
                         found.append((sid, seller.get("name") or ""))
                         pairs.append((sid, categories.category_path(hit, target.depth, target.name)))
-                if first_page_only and total > api.MAX_REACHABLE and fetched >= self.split_items:
+                if first_page_only and total > api.MAX_REACHABLE and fetched >= (self.split_items if self.split_active else 0):
                     break  # 多すぎるので分割する。先頭の split_items 件(0なら1ページ)だけ使う
         finally:  # エラーや中断でも、ここまでの分は保存する
             self.new_sellers += db.add_ids(self.conn, found)
@@ -107,12 +108,12 @@ class Crawler:
                 return
             if kids:
                 before = self.new_sellers
-                for s in self.split_sorts:  # 並び順を変えた先頭1ページ。人気順の外にいる店舗も拾う
+                for s in (self.split_sorts if self.split_active else ()):  # 並び順を変えた先頭1ページ。人気順の外にいる店舗も拾う
                     self.sleep(self.delay)
                     self._fetch(target, lo, hi, s, first_page_only=True)
                 self.split_bonus += self.new_sellers - before
                 db.set_unit(self.conn, key, "split", total)
-                self.log(f"[{label}] 商品 {total} 件 → 価格帯に分割" + (f" (並び順追加で新規 {self.new_sellers - before})" if self.split_sorts else ""))
+                self.log(f"[{label}] 商品 {total} 件 → 価格帯に分割" + (f" (並び順追加で新規 {self.new_sellers - before})" if self.split_sorts and self.split_active else ""))
                 self.sleep(self.delay)
             else:
                 # 1円刻みでも999件を超える: 並び順を変えて取れるだけ取る
