@@ -622,7 +622,7 @@ def cmd_fetch(args) -> int:
     except ValueError:
         print(f"エラー: --shard は「番号/全体の数」(例: 0/3)で指定してください: {args.shard}", file=sys.stderr)
         return 2
-    targets = db.pending_ids(conn, retry_errors=args.retry_errors, limit=args.limit, shard=shard)
+    targets = db.pending_ids(conn, retry_errors=args.retry_errors, limit=args.limit, shard=shard, reparse_below=args.reparse_below)
     print(f"取得対象 {len(targets)} 件" + (f" (シャード {args.shard})" if shard else ""))
     rc = _run_fetch_loop(conn, targets, _save_new, args.delay if args.delay is not None else default_delay, fetch)
     print(db.counts(conn))
@@ -918,6 +918,7 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--shard", default="", help="並列に動かすときの分担「番号/全体の数」(例: 0/3) (default: 分担しない)")
     f.add_argument("--limit", type=int, help="今回取得する最大件数")
     f.add_argument("--retry-errors", action="store_true", help="前回エラーだった店舗も再取得")
+    f.add_argument("--reparse-below", type=int, default=0, help="パーサーの版(pv)がこの数より古く、会社名か住所が空の店舗も取り直す(Shopify用)")
     f.set_defaults(func=cmd_fetch)
 
     r = sub.add_parser("refresh", help="取得から日数が経った店舗を取り直して、変更・閉店を記録する")

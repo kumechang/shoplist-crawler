@@ -67,3 +67,13 @@ def test_crawl_unit_progress(tmp_path):
     db.set_unit(conn, "1:all", "split", 5000)
     db.set_unit(conn, "1:all", "done", 5000)  # 上書きできる
     assert db.unit_state(conn, "1:all") == "done" and db.unit_state(conn, "1:0-499") is None
+
+
+def test_pending_ids_reparse_below(tmp_path):
+    conn = db.connect(str(tmp_path / "t.db"))
+    db.add_ids(conn, [("old-empty", ""), ("old-full", ""), ("new-empty", ""), ("fresh", "")])
+    db.save_result(conn, "old-empty", "ok", {"contactTel": "03-0000-0000"}, "")
+    db.save_result(conn, "old-full", "ok", {"businessKind": "A社", "companyAddress": "東京都"}, "")
+    db.save_result(conn, "new-empty", "ok", {"pv": 2, "contactTel": "03-0000-0000"}, "")
+    assert db.pending_ids(conn) == ["fresh"]
+    assert db.pending_ids(conn, reparse_below=2) == ["old-empty", "fresh"]

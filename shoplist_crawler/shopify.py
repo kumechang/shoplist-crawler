@@ -28,7 +28,8 @@ _HOST = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.myshopify\.com$")
 RESERVED = frozenset({"www", "admin", "apps", "help", "partners", "accounts", "checkout", "shop", "cdn", "api", "support", "community"})
 _BULLETS = colorme._BULLETS
 _MARKERS = ("shopify-policy__body", "shopify-policy__container", 'class="rte"', "class='rte'")
-MAX_REGION = 12000  # 本文の終わりを見つけられなかったページ(フッターまで読んでしまう)を見分ける目安
+MAX_REGION = 12000
+PARSER_VERSION = 2  # パーサーを改良したら上げる。古い版で読み取った店舗は、取り直しの対象にできる(fetch --reparse-below)  # 本文の終わりを見つけられなかったページ(フッターまで読んでしまう)を見分ける目安
 _END = re.compile(r"</main>|<footer\b|<!--\s*END\s+content_for_layout|id=\"shopify-section-footer", re.I)
 
 
@@ -162,7 +163,7 @@ def parse_legal(html: str, whole: bool = False) -> dict | None:
         if key and key not in values and vals:
             values[key] = vals
         i = max(j, i + 1)
-    seller: dict = {}
+    seller: dict = {"pv": PARSER_VERSION}
     if values.get("businessKind"):
         seller["businessKind"] = values["businessKind"][0]
     elif bounded:

@@ -154,7 +154,7 @@ jobs:
       - name: "② Fetch info of new shops"
         timeout-minutes: 185
         run: |
-          timeout -s INT 10500 shoplist --db shopify.db fetch --site shopify --shard "${{ matrix.shard }}/$SHARDS" --limit "$LIMIT" || [ $? -eq 124 ]
+          timeout -s INT 10500 shoplist --db shopify.db fetch --site shopify --shard "${{ matrix.shard }}/$SHARDS" --limit "$LIMIT" --reparse-below 2 || [ $? -eq 124 ]
       # ③ 既存店舗の更新チェック(担当の店舗だけ)
       - name: "③ Refresh existing shops"
         if: ${{ !cancelled() }}

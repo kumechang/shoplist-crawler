@@ -209,8 +209,14 @@ def _shard_sql(shard: tuple[int, int] | None) -> str:
 
 
 def pending_ids(conn: sqlite3.Connection, *, retry_errors: bool = False, limit: int | None = None,
-                shard: tuple[int, int] | None = None) -> list[str]:
-    where = "(status IS NULL" + (" OR status = 'error'" if retry_errors else "") + ")" + _shard_sql(shard)
+                shard: tuple[int, int] | None = None, reparse_below: int | None = None) -> list[str]:
+    extra = ""
+    if reparse_below:
+        # パーサーを改良したあと: 古い版(pv が reparse_below 未満)で読み取った店舗のうち、会社名か住所が空のものを取り直す
+        extra = (f" OR (status = 'ok' AND COALESCE(json_extract(raw_json, '$.pv'), 0) < {int(reparse_below)}"
+                 " AND (COALESCE(json_extract(raw_json, '$.businessKind'), '') = ''"
+                 " OR COALESCE(json_extract(raw_json, '$.companyAddress'), '') = ''))")
+    where = "(status IS NULL" + (" OR status = 'error'" if retry_errors else "") + extra + ")" + _shard_sql(shard)
     sql = f"SELECT seller_id FROM sellers WHERE {where} ORDER BY discovered_at, seller_id"
     if limit:
         sql += f" LIMIT {int(limit)}"
