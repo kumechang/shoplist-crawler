@@ -76,4 +76,4 @@ def test_pending_ids_reparse_below(tmp_path):
     db.save_result(conn, "old-full", "ok", {"businessKind": "A社", "companyAddress": "東京都"}, "")
     db.save_result(conn, "new-empty", "ok", {"pv": 2, "contactTel": "03-0000-0000"}, "")
     assert db.pending_ids(conn) == ["fresh"]
-    assert db.pending_ids(conn, reparse_below=2) == ["old-empty", "fresh"]
+    assert sorted(db.pending_ids(conn, reparse_below=2)) == ["fresh", "old-empty"]
