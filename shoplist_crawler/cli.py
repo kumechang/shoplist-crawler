@@ -530,6 +530,62 @@ def cmd_db_stats(args) -> int:
     return 0
 
 
+def cmd_colorme_errors(args) -> int:
+    """診断用: カラーミーで「読み取れません」のエラーになった店舗を取得し直して、ページの種類を数える(値は出さない)。"""
+    import collections
+    conn = db.connect(args.db)
+    ids = [r[0] for r in conn.execute("SELECT seller_id FROM sellers WHERE status='error' AND error LIKE '特定商取引法のページを読み取れません%' ORDER BY seller_id")]
+    step = max(1, len(ids) // args.limit)
+    ids = ids[::step][: args.limit]
+    session = new_session()
+    kinds = collections.Counter()
+    vocab = collections.Counter()
+    examples = 0
+    for sid in ids:
+        time.sleep(args.delay * (1 + random.random() * 0.5))
+        try:
+            r = session.get(colorme.info_url(sid), timeout=30)
+        except requests.RequestException as e:
+            kinds[f"接続できない({type(e).__name__})"] += 1
+            continue
+        if r.status_code != 200:
+            kinds[f"HTTP {r.status_code}"] += 1
+            continue
+        final = (urlsplit(r.url).hostname or "").lower()
+        text = r.text
+        lines = colorme._text(text)
+        joined = " ".join(lines)
+        tags = []
+        if final and final != sid:
+            tags.append("別ドメインに移動")
+        tags.append("「特定商取引」あり" if "特定商取引" in joined else "「特定商取引」なし")
+        tags.append("「販売業者」あり" if any(ln.lstrip(colorme._BULLETS) == "販売業者" for ln in lines) else "「販売業者」なし")
+        if re.search(r"閉店|休業|終了|準備中|メンテナンス|Not Found|ページが見つかりません", joined):
+            tags.append("閉店/準備中/見つからない系の文言あり")
+        if r.status_code == 200 and not re.search(r"[ぁ-んァ-ヶ一-龥]", joined):
+            tags.append("日本語なし")
+        kinds[" / ".join(tags)] += 1
+        for t in {ln for ln in lines if len(ln) <= 16}:
+            vocab[t] += 1
+        if examples < args.examples and "「特定商取引」あり" in tags and "「販売業者」なし" in tags:
+            examples += 1
+            print(f"--- 例{examples}: 本文 {len(lines)} 行")
+            print("\n".join(colorme.section_shapes(text, "特定商取引法に基づく表記", count=args.lines)))
+    print(f"調べた店舗 {len(ids)} 件")
+    for k, n in kinds.most_common():
+        print(f"  {n:4d} 件: {k}")
+    print("よく出てくる短い行(5店舗以上・数字/住所らしい行は除く):")
+    shown = 0
+    for t, n in vocab.most_common():
+        if n < 5 or shown >= 60:
+            break
+        if re.search(r"\d|@|〒", t):
+            continue
+        print(f"  {n:4d} 店舗: {t}")
+        shown += 1
+    return 0
+
+
 def cmd_shopify_diagnose(args) -> int:
     """診断用: Shopify で、会社名・住所が読み取れていない日本語のページの形を調べる(値は出さず、種類と文字数だけ)。"""
     import collections
@@ -890,6 +946,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     dst = sub.add_parser("db-stats", help="件数・エラーの内訳・項目の埋まり率を出す(診断用。値は出さない)")
     dst.set_defaults(func=cmd_db_stats)
+    cdg = sub.add_parser("colorme-errors", help="カラーミーで読み取れなかったページの種類を数える(診断用)")
+    cdg.add_argument("--limit", type=int, default=150, help="調べる店舗数")
+    cdg.add_argument("--delay", type=float, default=2.0)
+    cdg.add_argument("--examples", type=int, default=6, help="形を表示する例の数")
+    cdg.add_argument("--lines", type=int, default=30)
+    cdg.set_defaults(func=cmd_colorme_errors)
     srq = sub.add_parser("shopify-requeue", help="Shopify で、会社名か住所が無い店舗を取り直しの対象に戻す(パーサー改良後)")
     srq.set_defaults(func=cmd_shopify_requeue)
     sdg2 = sub.add_parser("shopify-diagnose", help="Shopify で、会社名・住所が読み取れていない日本語のページの形を調べる(診断用)")

@@ -38,6 +38,10 @@ on:
         description: "取得からこの日数が経った店舗を更新チェックする"
         type: string
         default: "30"
+      retry_errors:
+        description: "前回エラーだった店舗も取り直す(接続エラーなど、一時的なエラーの回復用)"
+        type: boolean
+        default: false
       force_s3_upload:
         description: "集め終わっていなくても、いまのホスト一覧をS3にアップロードする(動作確認用)"
         type: boolean
@@ -67,6 +71,7 @@ env:
   ARTIFACT_NAME: colorme-data
   ENC_FILE: colorme.db.enc
   DB_FILE: colorme.db
+  RETRY_ERRORS_FLAG: ${{ inputs.retry_errors && '--retry-errors' || '' }}
   SHARDS: "3" # 取得(②③)のシャード数。下の matrix.shard の数に合わせる
 
 # 構成(1回の実行 = 最大約6時間): ①は Common Crawl の索引(共有の無料サービス)を使うので、並列にせず1つ。
@@ -147,7 +152,7 @@ jobs:
       - name: "② Fetch info of new shops"
         timeout-minutes: 185
         run: |
-          timeout -s INT 10500 shoplist --db colorme.db fetch --site colorme --shard "${{ matrix.shard }}/$SHARDS" --limit "$LIMIT" || [ $? -eq 124 ]
+          timeout -s INT 10500 shoplist --db colorme.db fetch --site colorme --shard "${{ matrix.shard }}/$SHARDS" --limit "$LIMIT" $RETRY_ERRORS_FLAG || [ $? -eq 124 ]
       # ③ 既存店舗の更新チェック(担当の店舗だけ)
       - name: "③ Refresh existing shops"
         if: ${{ !cancelled() }}

@@ -1,0 +1,39 @@
+name: colorme-errors
+
+# カラーミーで「読み取れません」のエラーだった店舗を取得し直して、ページの種類を数える(手動実行のみ・診断用)。
+# 値(会社名・住所・氏名・電話・メール)は出さない。DBは更新しない。
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "調べる店舗数"
+        type: string
+        default: "150"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      WORKFLOW_FILE: colorme.yml
+      ARTIFACT_NAME: colorme-data
+      ENC_FILE: colorme.db.enc
+      DB_FILE: colorme.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - run: scripts/restore_db.sh
+      - run: shoplist --db colorme.db colorme-errors --limit "$LIMIT"
+        env:
+          LIMIT: ${{ inputs.limit }}
