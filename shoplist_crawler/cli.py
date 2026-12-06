@@ -515,6 +515,21 @@ def cmd_shopify_requeue(args) -> int:
     return 0
 
 
+def cmd_db_stats(args) -> int:
+    """診断用: 件数・エラーの内訳・項目の埋まり率を出す(値は出さない)。"""
+    import collections
+    conn = db.connect(args.db)
+    print(db.counts(conn))
+    errs = collections.Counter(r[0] or "" for r in conn.execute("SELECT substr(error,1,40) FROM sellers WHERE status='error'"))
+    print("エラーの内訳(先頭40字): " + " / ".join(f"{k}: {n}" for k, n in errs.most_common(12)))
+    rows = [json.loads(r[0] or "{}") for r in conn.execute("SELECT raw_json FROM sellers WHERE status='ok'")]
+    n = len(rows) or 1
+    print(f"埋まり率 ok {len(rows)}件: " + " / ".join(f"{name} {sum(1 for x in rows if x.get(k))}件({100 * sum(1 for x in rows if x.get(k)) // n}%)" for k, name in (("businessKind", "会社名"), ("companyAddress", "住所"), ("companyPost", "郵便番号"), ("contactTel", "電話"), ("contactPerson", "運営責任者"), ("contactMail", "メール"))))
+    fetched = collections.Counter(r[0] for r in conn.execute("SELECT substr(fetched_at,1,10) FROM sellers WHERE fetched_at IS NOT NULL"))
+    print("取得日の分布(上位): " + " / ".join(f"{k}: {v}" for k, v in sorted(fetched.items(), reverse=True)[:8]))
+    return 0
+
+
 def cmd_shopify_diagnose(args) -> int:
     """診断用: Shopify で、会社名・住所が読み取れていない日本語のページの形を調べる(値は出さず、種類と文字数だけ)。"""
     import collections
@@ -873,6 +888,8 @@ def build_parser() -> argparse.ArgumentParser:
     wd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル")
     wd.set_defaults(func=cmd_wix_discover)
 
+    dst = sub.add_parser("db-stats", help="件数・エラーの内訳・項目の埋まり率を出す(診断用。値は出さない)")
+    dst.set_defaults(func=cmd_db_stats)
     srq = sub.add_parser("shopify-requeue", help="Shopify で、会社名か住所が無い店舗を取り直しの対象に戻す(パーサー改良後)")
     srq.set_defaults(func=cmd_shopify_requeue)
     sdg2 = sub.add_parser("shopify-diagnose", help="Shopify で、会社名・住所が読み取れていない日本語のページの形を調べる(診断用)")

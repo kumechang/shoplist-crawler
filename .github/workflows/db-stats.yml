@@ -1,0 +1,41 @@
+name: db-stats
+
+# 保存してあるDBの、件数・エラーの内訳・項目の埋まり率を出す(手動実行のみ・診断用)。値(会社名・住所・氏名など)は出さない。DBは更新しない。
+on:
+  workflow_dispatch:
+    inputs:
+      site:
+        description: "対象: colorme / shopify / crawl(Yahoo)"
+        type: choice
+        options: [colorme, shopify, crawl]
+        default: colorme
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  stats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      SITE: ${{ inputs.site }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Restore the DB
+        run: |
+          case "$SITE" in
+            crawl) export WORKFLOW_FILE=crawl.yml ARTIFACT_NAME=shops-data ENC_FILE=shops.db.enc DB_FILE=shops.db ;;
+            *) export WORKFLOW_FILE=$SITE.yml ARTIFACT_NAME=$SITE-data ENC_FILE=$SITE.db.enc DB_FILE=$SITE.db ;;
+          esac
+          scripts/restore_db.sh
+          echo "DB_PATH=$DB_FILE" >> "$GITHUB_ENV"
+      - run: shoplist --db "$DB_PATH" db-stats
