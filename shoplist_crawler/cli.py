@@ -541,6 +541,7 @@ def cmd_colorme_errors(args) -> int:
     kinds = collections.Counter()
     vocab = collections.Counter()
     examples = 0
+    pages_tc = 0
     for sid in ids:
         time.sleep(args.delay * (1 + random.random() * 0.5))
         try:
@@ -565,8 +566,11 @@ def cmd_colorme_errors(args) -> int:
         if r.status_code == 200 and not re.search(r"[ぁ-んァ-ヶ一-龥]", joined):
             tags.append("日本語なし")
         kinds[" / ".join(tags)] += 1
-        for t in {ln for ln in lines if len(ln) <= 16}:
-            vocab[t] += 1
+        if "「特定商取引」あり" in tags and "「販売業者」なし" in tags:
+            pages_tc += 1
+            idx = next((i for i, ln in enumerate(lines) if "特定商取引" in ln), 0)
+            for t in {ln for ln in lines[idx:idx + 80] if len(ln) <= 16}:
+                vocab[t] += 1
         if examples < args.examples and "「特定商取引」あり" in tags and "「販売業者」なし" in tags:
             examples += 1
             print(f"--- 例{examples}: 本文 {len(lines)} 行")
@@ -574,10 +578,10 @@ def cmd_colorme_errors(args) -> int:
     print(f"調べた店舗 {len(ids)} 件")
     for k, n in kinds.most_common():
         print(f"  {n:4d} 件: {k}")
-    print("よく出てくる短い行(5店舗以上・数字/住所らしい行は除く):")
+    print(f"「特定商取引」ありで「販売業者」なしのページ {pages_tc} 件で、見出しのあとに出てくる短い行(3店舗以上・数字/住所らしい行は除く):")
     shown = 0
     for t, n in vocab.most_common():
-        if n < 5 or shown >= 60:
+        if n < 3 or shown >= 80:
             break
         if re.search(r"\d|@|〒", t):
             continue
