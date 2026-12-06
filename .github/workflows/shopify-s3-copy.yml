@@ -1,0 +1,67 @@
+name: shopify-s3-copy
+
+# 直近の shopify の実行が保存した暗号化DBを復元して、ホスト一覧とCSVを作り、S3にアップロードする(手動実行のみ)。
+# 収集の実行とは独立して動き、DBは更新しない。「いますぐ上げたい」ときだけ使う(通常は shopify の各実行の最後に、集め終わったときにS3へ上がる)。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  id-token: write # AWS(S3)へのOIDC接続のため
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      WORKFLOW_FILE: shopify.yml
+      ARTIFACT_NAME: shopify-data
+      ENC_FILE: shopify.db.enc
+      DB_FILE: shopify.db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Restore the latest DB
+        run: scripts/restore_db.sh
+      - name: Build the host list and CSV
+        run: |
+          mkdir -p hosts
+          shoplist --db shopify.db status | tee -a "$GITHUB_STEP_SUMMARY"
+          shoplist --db shopify.db hosts --out hosts/shopify_hosts.txt
+          shoplist --db shopify.db export --site shopify --out shopify.csv
+      - name: Check S3 settings
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION_VAR: ${{ vars.AWS_REGION }}
+        run: |
+          [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ] || { echo "::error::S3の設定(変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET)が未設定です"; exit 1; }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Upload to S3
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          day=$(date -u +%Y%m%d)
+          for name in "shopify_hosts_${day}.txt" "shopify_hosts_latest.txt"; do
+            aws s3 cp hosts/shopify_hosts.txt "s3://${S3_BUCKET}/${prefix}/shopify/${name}" \
+              --sse AES256 --content-type "text/plain; charset=utf-8" --only-show-errors
+          done
+          for name in "shopify_${day}.csv" "shopify_latest.csv"; do
+            aws s3 cp shopify.csv "s3://${S3_BUCKET}/${prefix}/shopify/${name}" \
+              --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+          done
+          msg="S3にアップロードしました: ${prefix}/shopify/ の shopify_hosts_*.txt($(wc -l < hosts/shopify_hosts.txt) ホスト)と shopify_*.csv($(wc -l < shopify.csv) 行)"
+          echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
