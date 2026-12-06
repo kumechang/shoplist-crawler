@@ -521,6 +521,10 @@ def cmd_shopify_diagnose(args) -> int:
     conn = db.connect(args.db)
     errs = collections.Counter(r[0] or "" for r in conn.execute("SELECT substr(error,1,40) FROM sellers WHERE status='error'"))
     print("エラーの内訳(先頭40字): " + " / ".join(f"{k}: {n}" for k, n in errs.most_common(8)))
+    ok_rows = [json.loads(r[0] or "{}") for r in conn.execute("SELECT raw_json FROM sellers WHERE status='ok'")]
+    for label, rows in (("全体", ok_rows), ("新しい版(pv>=2)", [x for x in ok_rows if x.get("pv", 0) >= 2]), ("古い版", [x for x in ok_rows if x.get("pv", 0) < 2])):
+        n = len(rows) or 1
+        print(f"埋まり率 {label} {len(rows)}件: " + " / ".join(f"{name} {sum(1 for x in rows if x.get(k))}件({100 * sum(1 for x in rows if x.get(k)) // n}%)" for k, name in (("businessKind", "会社名"), ("companyAddress", "住所"), ("companyPost", "郵便番号"), ("contactTel", "電話"), ("contactPerson", "運営責任者"), ("contactMail", "メール"))))
     if args.vocab:
         return _shopify_vocab(conn, args)
     rows = conn.execute("SELECT seller_id, status, raw_json FROM sellers WHERE status IN ('ok','error') ORDER BY seller_id").fetchall()
