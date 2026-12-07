@@ -541,12 +541,18 @@ def cmd_crawl_probe(args) -> int:
     )
     crawler.bands = {int(x) for x in args.bands.split(",") if x}
     crawler.max_level = None
+    overall = time.monotonic() + args.max_minutes * 60
     try:
         for t in targets:
-            crawler.crawl(t)
-            print(f"[{t.name}] 完了 累計の新規店舗 {crawler.new_sellers}", flush=True)
-    except partition.Deadline:
-        print("時間切れで打ち切りました", flush=True)
+            if time.monotonic() > overall:
+                break
+            # カテゴリーごとに時間を区切る(1つのカテゴリーに全部の時間を使わないため)
+            crawler.deadline = min(overall, time.monotonic() + args.max_minutes * 60 / max(len(targets), 1))
+            try:
+                crawler.crawl(t)
+                print(f"[{t.name}] 最後まで完了 累計の新規店舗 {crawler.new_sellers}", flush=True)
+            except partition.Deadline:
+                print(f"[{t.name}] 時間で打ち切り 累計の新規店舗 {crawler.new_sellers}", flush=True)
     except api.ApiError as e:
         print(f"APIエラー: {e}", file=sys.stderr)
     print(f"新規店舗(いまのDBに無かった店舗) 合計 {crawler.new_sellers} 件")
