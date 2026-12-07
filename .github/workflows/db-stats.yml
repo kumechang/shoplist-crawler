@@ -42,4 +42,4 @@ jobs:
       - name: Yahoo crawl progress
         if: inputs.site == 'crawl'
         run: |
-          for lv in 3 4 5; do echo "--- パス段階 $lv"; shoplist --db "$DB_PATH" crawl-progress --max-level "$lv"; done
+          for lv in 3; do echo "--- パス段階 $lv"; shoplist --db "$DB_PATH" crawl-progress --max-level "$lv"; done

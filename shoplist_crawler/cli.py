@@ -522,24 +522,35 @@ def cmd_crawl_progress(args) -> int:
     cat_ids = [r[0] for r in conn.execute("SELECT DISTINCT category_id FROM category_targets WHERE root_id != 1")]
     remaining = done = split = 0
     per_level_remaining: dict[int, int] = {}
+    band_remaining: dict[int, int] = {}  # 初期の価格帯(下限)ごとの、未実施の数
+    band_split: dict[int, int] = {}      # 同じく、2段階目以降で「分割済み」(=まだ商品が多い)の数
 
-    def walk(cid, lo, hi, level):
+    def walk(cid, lo, hi, level, band=None):
         nonlocal remaining, done, split
+        if level == 1:
+            band = lo
         state = db.unit_state(conn, partition.unit_key(cid, lo, hi), args.recrawl_days or None)
         if state is None:
             if level <= args.max_level:
                 remaining += 1
                 per_level_remaining[level] = per_level_remaining.get(level, 0) + 1
+                if band is not None:
+                    band_remaining[band] = band_remaining.get(band, 0) + 1
             return
         if state == "done":
             done += 1
             return
         split += 1
+        if band is not None and level >= 2:
+            band_split[band] = band_split.get(band, 0) + 1
         for k_lo, k_hi in partition.children(lo, hi):
-            walk(cid, k_lo, k_hi, level + 1)
+            walk(cid, k_lo, k_hi, level + 1, band)
 
     for cid in cat_ids:
         walk(cid, None, None, 0)
+    print("初期の価格帯ごと(下限円): 未実施 / 2段階目以降で分割済み")
+    for b in sorted(set(band_remaining) | set(band_split)):
+        print(f"  {b:>9}円〜: 未実施 {band_remaining.get(b, 0)} / 分割済み {band_split.get(b, 0)}")
     print(f"検索対象カテゴリー {len(cat_ids)} 件 / 段階 {args.max_level} まで: 完了 {done} / 分割済み {split} / 未実施(見つかっている分) {remaining}")
     print("未実施の段階別: " + " / ".join(f"{k}段階目 {v}" for k, v in sorted(per_level_remaining.items())))
     return 0
