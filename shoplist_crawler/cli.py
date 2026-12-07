@@ -515,6 +515,47 @@ def cmd_shopify_requeue(args) -> int:
     return 0
 
 
+def cmd_crawl_probe(args) -> int:
+    """試験用(Yahoo): 商品の多いカテゴリーの、商品の多い価格帯だけを、深い位置まで一気に調べて、段階ごとの新規店舗の出方を見る。
+    使い捨てのDBのコピーで動かす想定(本番のDBには保存しない)。"""
+    appid = args.appid or os.environ.get("YAHOO_APP_ID")
+    if not appid:
+        print("エラー: Client ID(appid)を --appid か環境変数 YAHOO_APP_ID で渡してください", file=sys.stderr)
+        return 2
+    conn = db.connect(args.db)
+    rows = conn.execute("SELECT DISTINCT category_id, depth, name FROM category_targets WHERE root_id != 1").fetchall()
+    name_of = {r[0]: (r[1], r[2]) for r in rows}
+    # 商品が多い(2段階目以降で分割済みのユニットが多い)カテゴリーを上から並べ、上位の中から等間隔に選ぶ
+    counts = {cid: n for cid, n in conn.execute(
+        "SELECT CAST(substr(unit, 1, instr(unit, ':') - 1) AS INTEGER), COUNT(*) FROM crawl_units WHERE state='split' AND unit NOT LIKE '%:all' GROUP BY 1")}
+    ranked = sorted((cid for cid in name_of), key=lambda c: -counts.get(c, 0))[: args.pool]
+    step = max(1, len(ranked) // args.categories)
+    chosen = ranked[::step][: args.categories]
+    targets = [categories.Target(cid, name_of[cid][0], name_of[cid][1]) for cid in chosen]
+    print(f"対象カテゴリー {len(targets)} 件(商品の多い上位 {len(ranked)} 件から等間隔)", flush=True)
+    session = new_session()
+    crawler = partition.Crawler(
+        conn, session, appid, delay=args.delay, deadline=time.monotonic() + args.max_minutes * 60, recrawl_days=None,
+        log=lambda m: None, split_items=args.split_items,
+        split_sorts=tuple(x for x in re.split(r"[,\s]+", args.split_sorts) if x in api.SORTS),
+    )
+    crawler.bands = {int(x) for x in args.bands.split(",") if x}
+    crawler.max_level = None
+    try:
+        for t in targets:
+            crawler.crawl(t)
+            print(f"[{t.name}] 完了 累計の新規店舗 {crawler.new_sellers}", flush=True)
+    except partition.Deadline:
+        print("時間切れで打ち切りました", flush=True)
+    except api.ApiError as e:
+        print(f"APIエラー: {e}", file=sys.stderr)
+    print(f"新規店舗(いまのDBに無かった店舗) 合計 {crawler.new_sellers} 件")
+    for lv in sorted(crawler.level_stats):
+        units, new = crawler.level_stats[lv]
+        print(f"  {lv}段階目で取得完了した価格帯 {units} 件: 新規店舗 {new} 件 (100件あたり {100 * new / max(units, 1):.1f})")
+    return 0
+
+
 def cmd_crawl_progress(args) -> int:
     """診断用(Yahoo): 価格帯の分割が、max_level 段階目までで、あと何ユニット残っているか(見つかっている分の下限)を数える。"""
     from . import partition
@@ -989,6 +1030,16 @@ def build_parser() -> argparse.ArgumentParser:
     wd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル")
     wd.set_defaults(func=cmd_wix_discover)
 
+    cpr = sub.add_parser("crawl-probe", help="Yahoo: 商品の多い価格帯を深く調べて、新規店舗の出方を見る(試験用。使い捨てのDBで)")
+    cpr.add_argument("--appid", default=None)
+    cpr.add_argument("--categories", type=int, default=8, help="調べるカテゴリー数")
+    cpr.add_argument("--pool", type=int, default=120, help="商品の多い上位何件のカテゴリーから選ぶか")
+    cpr.add_argument("--bands", default="1000,1500,2000,3000,4000,5000", help="調べる初期の価格帯(下限円、カンマ区切り)")
+    cpr.add_argument("--max-minutes", type=float, default=60.0)
+    cpr.add_argument("--delay", type=float, default=2.0)
+    cpr.add_argument("--split-items", type=int, default=200)
+    cpr.add_argument("--split-sorts", default="+price,-price,-review_count")
+    cpr.set_defaults(func=cmd_crawl_probe)
     cpg = sub.add_parser("crawl-progress", help="Yahoo の価格帯分割の進み具合(診断用)")
     cpg.add_argument("--max-level", type=int, default=3, help="パスの段階(パス3=3)")
     cpg.add_argument("--recrawl-days", type=float, default=30)

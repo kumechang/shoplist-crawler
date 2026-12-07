@@ -60,6 +60,8 @@ class Crawler:
         self.split_active = True  # False の間は、split_sorts / split_items を使わない(パスごとに切り替える)
         self.split_bonus = 0  # 追加の並び順で増えた店舗数(効果の確認用)
         self.saturated = 0  # 同価格の商品が999件超で、並び順の違いで集めた価格帯の数
+        self.bands: set[int] | None = None  # 指定すると、初期の価格帯のうち、下限がこの中のものだけ検索する(試験用)
+        self.level_stats: dict[int, list[int]] = {}  # 段階ごとの [検索したユニット数, 新規店舗数](試験用の集計)
 
     def crawl(self, target: categories.Target) -> None:
         self._unit(target, None, None, 0)
@@ -89,6 +91,8 @@ class Crawler:
 
     def _unit(self, target, lo, hi, level: int) -> None:
         key = unit_key(target.category_id, lo, hi)
+        if level == 1 and self.bands is not None and lo not in self.bands:
+            return
         state = db.unit_state(self.conn, key, self.recrawl_days)
         if state == "done":
             return
@@ -98,10 +102,14 @@ class Crawler:
                 return
             if self.deadline is not None and time.monotonic() > self.deadline:
                 raise Deadline()
+            new_before = self.new_sellers
             total = self._fetch(target, lo, hi, self.sort, first_page_only=True)
             label = f"{target.name} {'全体' if lo is None else f'{lo}-{hi}円'}"
             kids = children(lo, hi)
             if total <= api.MAX_REACHABLE:
+                stat = self.level_stats.setdefault(level, [0, 0])
+                stat[0] += 1
+                stat[1] += self.new_sellers - new_before
                 db.set_unit(self.conn, key, "done", total)
                 self.log(f"[{label}] 商品 {total} 件 → 取得完了 (累計の新規店舗 {self.new_sellers})")
                 self.sleep(self.delay)

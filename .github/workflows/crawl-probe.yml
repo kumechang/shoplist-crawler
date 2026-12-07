@@ -1,0 +1,49 @@
+name: crawl-probe
+
+# Yahoo: 商品の多いカテゴリーの、商品の多い価格帯だけを、深い位置まで一気に調べて、段階ごとの新規店舗の出方を見る(手動実行のみ・試験用)。
+# 本番のDBのコピーの上で動かし、結果は保存しない(本番のDBは更新しない)。ログには、段階ごとの件数だけを出す。
+# 3つ目のClient IDを、本番の3つ目のシャードと同時に使う(1つのIDで、リクエストが増える)ので、短時間だけ動かすこと。
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "調べる最大時間(分)"
+        type: string
+        default: "60"
+      categories:
+        description: "調べるカテゴリー数"
+        type: string
+        default: "8"
+      bands:
+        description: "調べる初期の価格帯(下限円、カンマ区切り)"
+        type: string
+        default: "1000,1500,2000,3000,4000,5000"
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      YAHOO_APP_ID: ${{ secrets.YAHOO_APP_ID_3 }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Restore a copy of the DB
+        run: scripts/restore_db.sh
+      - name: Probe
+        env:
+          MINUTES: ${{ inputs.minutes }}
+          CATEGORIES: ${{ inputs.categories }}
+          BANDS: ${{ inputs.bands }}
+        run: shoplist --db shops.db crawl-probe --max-minutes "$MINUTES" --categories "$CATEGORIES" --bands "$BANDS"

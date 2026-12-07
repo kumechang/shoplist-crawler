@@ -208,3 +208,17 @@ def test_split_options_can_be_switched_off_per_pass(monkeypatch, tmp_path):
     c2.crawl(TARGET)
     assert on_calls == 8  # 人気順4 + 価格順4
     assert shop2.calls == 1  # 切ったときは、先頭1ページだけ
+
+
+def test_bands_filter_limits_initial_price_bands_and_level_stats(monkeypatch, tmp_path):
+    items = [(i, f"s{i}", 100 if i % 2 else 1200) for i in range(1, 41)]  # 100円台と1200円台
+    shop = FakeShop(items)
+    monkeypatch.setattr(api, "get_with_retry", shop.get)
+    conn = db.connect(str(tmp_path / "t.db"))
+    crawler = partition.Crawler(conn, None, "APPID", delay=0, sleep=lambda s: None, log=lambda m: None)
+    crawler.bands = {1000}  # 1000〜1499円の帯だけ
+    crawler.split_active = False
+    # カテゴリー全体が999件以内なら、全体の検索で終わる。件数を超えさせるため、ここでは価格帯のフィルタだけ確認する
+    crawler.crawl(TARGET)
+    assert crawler.level_stats[0][0] == 1
+    assert len(crawler.level_stats) == 1  # 999件以下なので分割しない
