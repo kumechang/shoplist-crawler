@@ -39,3 +39,7 @@ jobs:
           scripts/restore_db.sh
           echo "DB_PATH=$DB_FILE" >> "$GITHUB_ENV"
       - run: shoplist --db "$DB_PATH" db-stats
+      - name: Yahoo crawl progress
+        if: inputs.site == 'crawl'
+        run: |
+          for lv in 3 4 5; do echo "--- パス段階 $lv"; shoplist --db "$DB_PATH" crawl-progress --max-level "$lv"; done

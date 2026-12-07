@@ -515,6 +515,36 @@ def cmd_shopify_requeue(args) -> int:
     return 0
 
 
+def cmd_crawl_progress(args) -> int:
+    """診断用(Yahoo): 価格帯の分割が、max_level 段階目までで、あと何ユニット残っているか(見つかっている分の下限)を数える。"""
+    from . import partition
+    conn = db.connect(args.db)
+    cat_ids = [r[0] for r in conn.execute("SELECT DISTINCT category_id FROM category_targets WHERE root_id != 1")]
+    remaining = done = split = 0
+    per_level_remaining: dict[int, int] = {}
+
+    def walk(cid, lo, hi, level):
+        nonlocal remaining, done, split
+        state = db.unit_state(conn, partition.unit_key(cid, lo, hi), args.recrawl_days or None)
+        if state is None:
+            if level <= args.max_level:
+                remaining += 1
+                per_level_remaining[level] = per_level_remaining.get(level, 0) + 1
+            return
+        if state == "done":
+            done += 1
+            return
+        split += 1
+        for k_lo, k_hi in partition.children(lo, hi):
+            walk(cid, k_lo, k_hi, level + 1)
+
+    for cid in cat_ids:
+        walk(cid, None, None, 0)
+    print(f"検索対象カテゴリー {len(cat_ids)} 件 / 段階 {args.max_level} まで: 完了 {done} / 分割済み {split} / 未実施(見つかっている分) {remaining}")
+    print("未実施の段階別: " + " / ".join(f"{k}段階目 {v}" for k, v in sorted(per_level_remaining.items())))
+    return 0
+
+
 def cmd_db_stats(args) -> int:
     """診断用: 件数・エラーの内訳・項目の埋まり率を出す(値は出さない)。"""
     import collections
@@ -948,6 +978,10 @@ def build_parser() -> argparse.ArgumentParser:
     wd.add_argument("--done-file", help="全クロールの確認が終わったときに作るファイル")
     wd.set_defaults(func=cmd_wix_discover)
 
+    cpg = sub.add_parser("crawl-progress", help="Yahoo の価格帯分割の進み具合(診断用)")
+    cpg.add_argument("--max-level", type=int, default=3, help="パスの段階(パス3=3)")
+    cpg.add_argument("--recrawl-days", type=float, default=30)
+    cpg.set_defaults(func=cmd_crawl_progress)
     dst = sub.add_parser("db-stats", help="件数・エラーの内訳・項目の埋まり率を出す(診断用。値は出さない)")
     dst.set_defaults(func=cmd_db_stats)
     cdg = sub.add_parser("colorme-errors", help="カラーミーで読み取れなかったページの種類を数える(診断用)")
