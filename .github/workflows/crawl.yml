@@ -38,7 +38,7 @@ on:
         type: boolean
         default: false
       max_pass:
-        description: "価格帯の分割を何パスまで進めるか(1〜7、0=最後まで)。空ならリポジトリ変数 YAHOO_MAX_PASS、それも無ければ 2(1周目は粗く、メジャーな店舗を先に)"
+        description: "価格帯の分割を何パスまで進めるか(1〜7、0=最後まで)。空ならリポジトリ変数 YAHOO_MAX_PASS、それも無ければ 0=最後まで(定期実行も、最後まで進める)"
         type: string
         default: ""
 
@@ -62,7 +62,7 @@ env:
   REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
   REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
   RECRAWL_DAYS: ${{ inputs.recrawl_days || '30' }}
-  MAX_PASS: ${{ inputs.max_pass || vars.YAHOO_MAX_PASS || '2' }}
+  MAX_PASS: ${{ inputs.max_pass || vars.YAHOO_MAX_PASS || '0' }}
   SPLIT_FROM_PASS: ${{ vars.YAHOO_SPLIT_FROM_PASS || '3' }}  # 1周目(パス1〜2)は粗く取るので、並び順の追加は、パス3以降だけ
   SPLIT_ITEMS: ${{ vars.YAHOO_SPLIT_ITEMS || '200' }}
   SPLIT_SORTS: ${{ vars.YAHOO_SPLIT_SORTS || '+price,-price,-review_count' }}  # 無効にするには、リポジトリ変数 YAHOO_SPLIT_SORTS を none にする
