@@ -571,6 +571,7 @@ def cmd_crawl_progress(args) -> int:
     per_level_remaining: dict[int, int] = {}
     band_remaining: dict[int, int] = {}  # 初期の価格帯(下限)ごとの、未実施の数
     band_split: dict[int, int] = {}      # 同じく、2段階目以降で「分割済み」(=まだ商品が多い)の数
+    level_state: dict[int, list[int]] = {}  # 段階ごとの [完了(999件以下), 分割済み(1000件以上)]
 
     def walk(cid, lo, hi, level, band=None):
         nonlocal remaining, done, split
@@ -586,8 +587,10 @@ def cmd_crawl_progress(args) -> int:
             return
         if state == "done":
             done += 1
+            level_state.setdefault(level, [0, 0])[0] += 1
             return
         split += 1
+        level_state.setdefault(level, [0, 0])[1] += 1
         if band is not None and level >= 2:
             band_split[band] = band_split.get(band, 0) + 1
         for k_lo, k_hi in partition.children(lo, hi):
@@ -595,6 +598,10 @@ def cmd_crawl_progress(args) -> int:
 
     for cid in cat_ids:
         walk(cid, None, None, 0)
+    print("段階ごとの結果: 999件以下で取得完了 / 1000件以上で分割")
+    for lv in sorted(level_state):
+        d, sp = level_state[lv]
+        print(f"  {lv}段階目: 完了 {d} / 分割 {sp} (分割の割合 {100 * sp // max(d + sp, 1)}%)")
     print("初期の価格帯ごと(下限円): 未実施 / 2段階目以降で分割済み")
     for b in sorted(set(band_remaining) | set(band_split)):
         print(f"  {b:>9}円〜: 未実施 {band_remaining.get(b, 0)} / 分割済み {band_split.get(b, 0)}")
