@@ -82,5 +82,14 @@ jobs:
                 --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
             done
           done
+          # 店舗CSV(11列+「処分歴」列)も、最新の執行事例で作り直して上げる(各モールの収集が止まっていても、処分歴の更新が反映される)
+          for pair in "yahoo:shops.db:shops.csv:yahoo" "colorme:colorme.db:colorme.csv:colorme" "shopify:shopify.db:shopify.csv:shopify"; do
+            IFS=: read -r site dbf csvf dir <<<"$pair"
+            shoplist --db "$dbf" export --site "$site" --caa caa_actions.csv --out "$csvf"
+            for name in "${site}_${day}.csv" "${site}_latest.csv"; do
+              aws s3 cp "$csvf" "s3://${S3_BUCKET}/${prefix}/${dir}/${name}" \
+                --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+            done
+          done
           msg="S3にアップロードしました: ${prefix}/caa/ の caa_actions_*.csv($(($(wc -l < caa_actions.csv) - 1)) 行目安)と caa_matches_*.csv"
           echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"

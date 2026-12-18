@@ -282,6 +282,7 @@ jobs:
         run: |
           prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
           day=$(date -u +%Y%m%d)
+          scripts/flag_csv.sh shopify shopify.db shopify.csv
           for name in "shopify_hosts_${day}.txt" "shopify_hosts_latest.txt"; do
             aws s3 cp hosts/shopify_hosts.txt "s3://${S3_BUCKET}/${prefix}/shopify/${name}" \
               --sse AES256 --content-type "text/plain; charset=utf-8" --only-show-errors

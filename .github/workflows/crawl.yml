@@ -259,6 +259,7 @@ jobs:
         run: |
           prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
           day=$(date -u +%Y%m%d)
+          scripts/flag_csv.sh yahoo shops.db shops.csv
           for pair in "shops.csv:yahoo" "shops_full.csv:yahoo_full"; do
             src="${pair%%:*}"; base="${pair##*:}"
             for name in "${base}_${day}.csv" "${base}_latest.csv"; do

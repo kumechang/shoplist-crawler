@@ -162,6 +162,20 @@ def match_shops(site: str, shops, index: dict) -> list[dict]:
     return out
 
 
+FLAG_COLUMN = "処分歴"
+
+
+def flag_rows(rows, index: dict):
+    """店舗の行に「処分歴」列を足して返す: 会社名が処分を受けた事業者名と一致すれば「あり」、そうでなければ空欄。"""
+    cache: dict[str, str] = {}
+    for r in rows:
+        name = r.get("会社名（商号）") or ""
+        if name not in cache:
+            key = normalize_name(name)
+            cache[name] = "あり" if len(key) >= MIN_KEY and key in index else ""
+        yield {**r, FLAG_COLUMN: cache[name]}
+
+
 def write_matches(rows: list[dict], path: str) -> None:
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         w = csv.DictWriter(f, fieldnames=MATCH_FIELDS)

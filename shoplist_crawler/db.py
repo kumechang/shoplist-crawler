@@ -357,9 +357,13 @@ def iter_sample_rows(conn: sqlite3.Connection, include_closed: bool = False, row
             yield {**base, "カテゴリー": cat}
 
 
-def export_csv(conn: sqlite3.Connection, path: str, fmt: str = "sample", include_closed: bool = False, row_builder=None) -> int:
+def export_csv(conn: sqlite3.Connection, path: str, fmt: str = "sample", include_closed: bool = False, row_builder=None,
+               decorate=None, extra_fields=()) -> int:
+    """decorate: sample形式の行のイテラブルを受け取って列を足した行を返す関数 / extra_fields: 足した列名(末尾に追加)。"""
     if fmt == "sample":
-        fields, rows = SAMPLE_HEADERS, iter_sample_rows(conn, include_closed, row_builder)
+        fields, rows = list(SAMPLE_HEADERS) + list(extra_fields), iter_sample_rows(conn, include_closed, row_builder)
+        if decorate:
+            rows = decorate(rows)
     else:
         fields = ["seller_id", "url"] + FULL_EXTRA + [c for c, _ in EXPORT_FIELDS]
         rows = iter_rows(conn, include_closed)

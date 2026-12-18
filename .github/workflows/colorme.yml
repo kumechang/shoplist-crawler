@@ -280,6 +280,7 @@ jobs:
         run: |
           prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
           day=$(date -u +%Y%m%d)
+          scripts/flag_csv.sh colorme colorme.db colorme.csv
           for name in "colorme_hosts_${day}.txt" "colorme_hosts_latest.txt"; do
             aws s3 cp hosts/colorme_hosts.txt "s3://${S3_BUCKET}/${prefix}/colorme/${name}" \
               --sse AES256 --content-type "text/plain; charset=utf-8" --only-show-errors

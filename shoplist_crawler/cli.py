@@ -870,7 +870,14 @@ def cmd_caa_match(args) -> int:
 
 def cmd_export(args) -> int:
     conn = db.connect(args.db)
-    n = db.export_csv(conn, args.out, args.format, args.include_closed, _site(args)[2])
+    decorate, extra = None, ()
+    if args.caa:
+        if args.format != "sample":
+            print("エラー: --caa は --format sample のときだけ使えます", file=sys.stderr)
+            return 1
+        index = caa.build_index(caa.read_csv(args.caa))
+        decorate, extra = (lambda rows: caa.flag_rows(rows, index)), (caa.FLAG_COLUMN,)
+    n = db.export_csv(conn, args.out, args.format, args.include_closed, _site(args)[2], decorate, extra)
     print(f"{n} 件を {args.out} に出力しました")
     return 0
 
@@ -1179,6 +1186,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="sample=指定の列(店舗×カテゴリーごとに1行) / full=全項目(1店舗1行)")
     e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="CSVを作るモール (default: yahoo)")
     e.add_argument("--include-closed", action="store_true", help="閉店・削除を検出した店舗(最後に取れた内容)も出力に含める")
+    e.add_argument("--caa", metavar="CSV", help="caa-fetch で作った執行事例のCSV。指定すると、会社名が一致した店舗に「処分歴」列(あり)を足す")
     e.set_defaults(func=cmd_export)
 
     m = sub.add_parser("sample", help="取得済みの店舗をランダムに数件表示する")

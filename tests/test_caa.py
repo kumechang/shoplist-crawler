@@ -83,3 +83,11 @@ def test_fetch_all_walks_pages_and_checks_total():
     rows = caa.fetch_all(s, delay=0, sleep=lambda x: None, log=lambda m: None)
     assert len(rows) == 21
     assert s.posted[-1].endswith("/search/result2.html")
+
+
+def test_flag_rows_adds_column():
+    actions = [{"事業者名": "株式会社テストショップ", "処分内容": "業務停止命令", "取引類型": "", "取扱商品・役務": "", "違反行為": "", "処分日": "", "処分行政庁": "", "詳細URL": ""}]
+    index = caa.build_index(actions)
+    rows = [{"URL": "a", "会社名（商号）": "テストショップ(株)"}, {"URL": "b", "会社名（商号）": "別の会社"}, {"URL": "c", "会社名（商号）": ""}]
+    out = list(caa.flag_rows(rows, index))
+    assert [r[caa.FLAG_COLUMN] for r in out] == ["あり", "", ""]
