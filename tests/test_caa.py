@@ -135,3 +135,15 @@ def test_domain_match_and_ccj_parse():
              {"URL": "https://example.com/", "会社名（商号）": ""}]
     assert [r["URL"] for r in caa.match_shops("shopify", shops, index)] == ["https://bass.globent.live/", "https://shop.rbmc.senorawooly.com/x"]
     assert [r[caa.FLAG_SOURCE_COLUMN] for r in caa.flag_rows(shops, index)] == ["悪質通販サイト情報", "悪質通販サイト情報", ""]
+
+
+def test_parse_mlit_page():
+    from shoplist_crawler import gov
+    page = ('<h3>検索結果：2件</h3><table class="result"><thead><tr><th class="date">処分等年月日</th><th>処分等を行った者</th><th>事業者名</th><th>本社住所</th><th>処分等の種類</th><th>処分内容</th></tr></thead><tbody>'
+            '<tr><td class="date">2026年12月1日</td><td>愛知県</td><td class="name">株式会社八咲不動産<span>（180001152407）</span></td><td>愛知県名古屋市</td><td>業務停止</td>'
+            '<td><a class="overview" href="search.cgi?jigyoubunya=takuti&amp;EID=search&amp;no=266">概要</a></td></tr></tbody></table>')
+    total, rows = gov.parse_mlit(page, "takuti", "宅地建物取引業者")
+    assert total == 2 and len(rows) == 1
+    r = rows[0]
+    assert (r["事業者名"], r["所在地"], r["処分内容"], r["処分日"], r["処分行政庁"]) == ("株式会社八咲不動産", "愛知県名古屋市", "業務停止", "2026-12-01", "愛知県")
+    assert "法人番号 180001152407" in r["違反行為"] and r["詳細URL"].endswith("no=266")

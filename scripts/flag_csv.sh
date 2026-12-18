@@ -10,6 +10,7 @@ if aws s3 cp "s3://${S3_BUCKET}/${prefix}/caa/caa_actions_latest.csv" caa_action
   args="--caa caa_actions.csv"
   # ほかの省庁・機関の一覧(gov-fetch。あれば使う)
   if aws s3 cp "s3://${S3_BUCKET}/${prefix}/gov/gov_actions_latest.csv" gov_actions.csv --only-show-errors 2>/dev/null; then args="$args --caa gov_actions.csv"; fi
+  if aws s3 cp "s3://${S3_BUCKET}/${prefix}/mlit/mlit_actions_latest.csv" mlit_actions.csv --only-show-errors 2>/dev/null; then args="$args --caa mlit_actions.csv"; fi
   if shoplist --db "$db" export --site "$site" $args --out "$out.flagged" >/dev/null; then
     mv "$out.flagged" "$out"; echo "「処分歴」列を付けました: $out"
   else

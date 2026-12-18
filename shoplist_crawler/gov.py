@@ -4,6 +4,7 @@
   caa-enforcement … 消費者庁「執行状況」(景品表示法の措置命令・課徴金納付命令、特定商取引法の処分、ほか)
   ppc             … 個人情報保護委員会「報道発表」のうち、個人情報保護法に基づく行政上の対応(指導・勧告・命令)
   ccj             … 国民生活センター「悪質通販サイト情報」(PDF。偽・悪質通販サイトのドメイン。会社名ではなくドメインで店舗と照合する)
+  mlit            … 国土交通省「ネガティブ情報等検索サイト」(建設業・宅建業・鉄道・船舶・航空・自動車整備ほか、事業者の分野18。個人の資格者は対象外)
   fsa             … 金融庁「無登録で金融商品取引業を行う者の名称等」(警告書を出した無登録業者。Excel)
 """
 from __future__ import annotations
@@ -241,4 +242,84 @@ def fetch_ccj(session, delay: float = 2.0, sleep=time.sleep, log=print) -> list[
     return rows
 
 
-SOURCES = {"caa-enforcement": fetch_caa_enforcement, "fsa": fetch_fsa, "ppc": fetch_ppc, "ccj": fetch_ccj}
+# --- 国土交通省 ネガティブ情報等検索サイト ---------------------------------------
+MLIT_URL = "https://www.mlit.go.jp/nega-inf/cgi-bin/search.cgi"
+# 事業者の分野。一級建築士・建築基準適合判定資格者・構造計算適合判定資格者・不動産鑑定士・建築物調査員(個人の資格者)は、個人の処分なので集めない。
+# バス・タクシー・トラックは別のシステム(jidosha/anzen/03punishment)、旅行業者は観光庁のページで、ここには含まれない。
+MLIT_SECTORS = {
+    "siteikakunin": "指定確認検査機関", "tourokujuutaku": "登録住宅性能評価機関", "siteikouzou": "指定構造計算適合性判定機関",
+    "kensetugyousya": "建設業者", "sokuryou": "測量業者", "kensetukonsaru": "建設コンサルタント", "tisitu": "地質調査業者", "hosyou": "補償コンサルタント",
+    "shimeiteishi": "指名停止", "takuti": "宅地建物取引業者", "hudousangyousya": "不動産鑑定業者", "mansyon": "マンション管理業者",
+    "tintai": "賃貸住宅管理業者等", "juutaku": "住宅宿泊管理業者", "tetudou": "鉄道事業者", "senpaku": "船舶運航事業者", "koukuu": "航空運送事業者",
+    "jidousyaseibi": "自動車整備事業者",
+}
+_MLIT_PARAMS = {"EID": "search", "start_year": "", "start_month": "", "end_year": "", "end_month": "", "agency": "", "jigyousya": "", "pref": "", "shobun": ""}
+_MLIT_COLS = {"処分等年月日": "処分日", "処分年月日": "処分日", "事業者名": "事業者名", "商号又は名称": "事業者名", "被処分者名": "事業者名",
+              "本社住所": "所在地", "主たる営業所の所在地": "所在地", "処分等を行った者": "処分行政庁", "処分を行った者": "処分行政庁",
+              "処分等の種類": "処分内容", "処分の内容": "処分内容"}
+
+
+def _jp_date(t: str) -> str:
+    m = re.match(r"(\d{4})年(\d{1,2})月(\d{1,2})日", t.strip())
+    return f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}" if m else t.strip()
+
+
+def parse_mlit(page: str, code: str, label: str) -> tuple[int, list[dict]]:
+    """検索結果のページから (総件数, 行) を返す。表の見出しは分野ごとに違うので、見出しの文字から列を決める。"""
+    m = re.search(r"検索結果：\s*(\d+)件", page)
+    total = int(m.group(1)) if m else 0
+    t = re.search(r'<table class="result">.*?</table>', page, re.S)
+    if not t:
+        return total, []
+    heads = [_text(h) for h in re.findall(r"<th[^>]*>(.*?)</th>", t.group(0), re.S)]
+    out = []
+    for tr in re.findall(r"<tr>\s*<td.*?</tr>", t.group(0), re.S):
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)
+        if len(cells) != len(heads):
+            continue
+        d = {"処分内容": "", "所在地": "", "処分行政庁": "", "事業者名": "", "処分日": ""}
+        corp = ""
+        for h, c in zip(heads, cells):
+            key = _MLIT_COLS.get(h)
+            if key == "事業者名":
+                nm = re.search(r"<span>[（(](\d+)[）)]</span>", c)
+                corp = nm.group(1) if nm else ""
+                d[key] = _text(re.sub(r"<span>.*?</span>", "", c))
+            elif key:
+                d[key] = _text(c)
+        link = re.search(r'href="(search\.cgi\?[^"]+)"', tr)
+        url = MLIT_URL.rsplit("/", 1)[0] + "/" + htmlmod.unescape(link.group(1)) if link else MLIT_URL + f"?jigyoubunya={code}"
+        out.append(row(情報源=f"国土交通省 ネガティブ情報等検索サイト({label})", 根拠法令=f"国土交通省所管法令({label})", 事業者名=d["事業者名"], 所在地=d["所在地"],
+                       処分内容=d["処分内容"], 違反行為=(f"法人番号 {corp}" if corp else ""), 処分日=_jp_date(d["処分日"]),
+                       処分行政庁=d["処分行政庁"] or "国土交通省", 詳細URL=url))
+    return total, out
+
+
+def fetch_mlit(session, delay: float = 1.5, sleep=time.sleep, log=print) -> list[dict]:
+    """分野ごとに、全件(10件ずつのページ)を取る。件数が合わない分野があればエラー。"""
+    out: list[dict] = []
+    for code, label in MLIT_SECTORS.items():
+        r = session.post(MLIT_URL, data={"jigyoubunya": code, **_MLIT_PARAMS}, timeout=90)
+        r.raise_for_status()
+        total, rows = parse_mlit(r.content.decode("utf-8", "replace"), code, label)
+        page = 1
+        while len(rows) < total:
+            page += 1
+            sleep(delay)
+            r = session.get(MLIT_URL, params={"jigyoubunya": code, **_MLIT_PARAMS, "page": page}, timeout=90)
+            r.raise_for_status()
+            _, more = parse_mlit(r.content.decode("utf-8", "replace"), code, label)
+            if not more:
+                break
+            rows.extend(more)
+        if len(rows) != total:
+            raise RuntimeError(f"国土交通省 {label}: 件数が合いません(表示 {total} 件 / 取得 {len(rows)} 件)")
+        log(f"国土交通省 {label}: {total} 件")
+        out.extend(rows)
+        sleep(delay)
+    return out
+
+
+SOURCES = {"caa-enforcement": fetch_caa_enforcement, "fsa": fetch_fsa, "ppc": fetch_ppc, "ccj": fetch_ccj, "mlit": fetch_mlit}
+# gov-fetch で情報源を指定しないとき(毎週)に集めるもの。mlit は件数が多く(約4,000件・数百ページ)時間がかかるので、月1回の mlit.yml で別に集める
+DEFAULT_SOURCES = ("caa-enforcement", "fsa", "ppc", "ccj")

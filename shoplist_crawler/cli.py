@@ -853,7 +853,7 @@ def cmd_gov_fetch(args) -> int:
     session = new_session()
     rows: list[dict] = []
     failed = 0
-    for name in args.source or sorted(gov.SOURCES):
+    for name in args.source or gov.DEFAULT_SOURCES:
         try:
             got = gov.SOURCES[name](session, delay=args.delay, log=lambda m: print(m, flush=True))
         except Exception as e:  # 1つの情報源の失敗(形式の変更、読み取りの失敗など)で、ほかの情報源を止めない
@@ -1208,7 +1208,7 @@ def build_parser() -> argparse.ArgumentParser:
     cm.set_defaults(func=cmd_caa_match)
 
     gf = sub.add_parser("gov-fetch", help="各省庁・機関の行政処分・警告の一覧を集めてCSVにする(消費者庁の執行状況、金融庁の無登録業者 など)")
-    gf.add_argument("--source", action="append", choices=sorted(gov.SOURCES), help="集める情報源(複数指定できる。省略すると全部)")
+    gf.add_argument("--source", action="append", choices=sorted(gov.SOURCES), help="集める情報源(複数指定できる。省略すると mlit 以外の全部。mlit は時間がかかるので、指定したときだけ)")
     gf.add_argument("--out", default="gov_actions.csv")
     gf.add_argument("--delay", type=float, default=2.0, help="ページ取得の間隔(秒)")
     gf.set_defaults(func=cmd_gov_fetch)

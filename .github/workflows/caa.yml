@@ -59,10 +59,6 @@ jobs:
         env: { WORKFLOW_FILE: shopify.yml, ARTIFACT_NAME: shopify-data, ENC_FILE: shopify.db.enc, DB_FILE: shopify.db }
         run: scripts/restore_db.sh
 
-      - name: "② Match shop company names"
-        run: |
-          shoplist caa-match --actions caa_actions.csv --actions gov_actions.csv --source yahoo=shops.db --source colorme=colorme.db --source shopify=shopify.db --out caa_matches.csv | tee -a "$GITHUB_STEP_SUMMARY"
-
       - name: Check S3 settings
         env:
           S3_BUCKET: ${{ vars.S3_BUCKET }}
@@ -74,6 +70,25 @@ jobs:
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
+      # 国土交通省の一覧は件数が多いので、月1回の mlit.yml が別に集めてS3に置く。あればここで照合に使う
+      - name: Fetch the MLIT list from S3 (if any)
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          if aws s3 cp "s3://${S3_BUCKET}/${prefix}/mlit/mlit_actions_latest.csv" mlit_actions.csv --only-show-errors; then
+            echo "国土交通省の一覧: $(($(wc -l < mlit_actions.csv) - 1)) 行" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "国土交通省の一覧はまだS3にありません(mlit.yml を実行すると作られます)"
+          fi
+
+      - name: "② Match shop company names"
+        run: |
+          args="--actions caa_actions.csv --actions gov_actions.csv"
+          [ -f mlit_actions.csv ] && args="$args --actions mlit_actions.csv"
+          shoplist caa-match $args --source yahoo=shops.db --source colorme=colorme.db --source shopify=shopify.db --out caa_matches.csv | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: "③ Upload to S3"
         env:
           S3_BUCKET: ${{ vars.S3_BUCKET }}
@@ -91,7 +106,7 @@ jobs:
           # 店舗CSV(11列+「処分歴」列)も、最新の執行事例で作り直して上げる(各モールの収集が止まっていても、処分歴の更新が反映される)
           for pair in "yahoo:shops.db:shops.csv:yahoo" "colorme:colorme.db:colorme.csv:colorme" "shopify:shopify.db:shopify.csv:shopify"; do
             IFS=: read -r site dbf csvf dir <<<"$pair"
-            shoplist --db "$dbf" export --site "$site" --caa caa_actions.csv --caa gov_actions.csv --out "$csvf"
+            shoplist --db "$dbf" export --site "$site" --caa caa_actions.csv --caa gov_actions.csv $([ -f mlit_actions.csv ] && echo "--caa mlit_actions.csv") --out "$csvf"
             for name in "${site}_${day}.csv" "${site}_latest.csv"; do
               aws s3 cp "$csvf" "s3://${S3_BUCKET}/${prefix}/${dir}/${name}" \
                 --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
