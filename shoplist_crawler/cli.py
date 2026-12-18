@@ -881,6 +881,14 @@ def cmd_caa_match(args) -> int:
         shops = db.iter_sample_rows(conn, False, _site(argparse.Namespace(site=site))[2])
         found = caa.match_shops(site, shops, index)
         print(f"{site}: 一致 {len({r['URL'] for r in found})} 店舗 / {len(found)} 処分")
+        # 内訳(誤一致の確認用。出すのは処分を受けた事業者名=公表情報と件数だけで、店舗の情報は出さない)
+        by_law: dict[str, set] = {}
+        by_name: dict[str, set] = {}
+        for r in found:
+            by_law.setdefault(r["根拠法令"], set()).add(r["URL"])
+            by_name.setdefault(r["処分を受けた事業者名"], set()).add(r["URL"])
+        print("  根拠法令別: " + " / ".join(f"{k} {len(v)}店舗" for k, v in sorted(by_law.items())))
+        print("  1つの名前に多くの店舗が一致: " + ", ".join(f"{k}({len(v)})" for k, v in sorted(by_name.items(), key=lambda x: -len(x[1]))[:8] if len(v) > 2))
         out.extend(found)
     caa.write_matches(out, args.out)
     print(f"{len(out)} 行を {args.out} に出力しました(執行事例 {len(actions)} 件、照合に使う名前 {len(index)} 件)")
