@@ -1,0 +1,85 @@
+from shoplist_crawler import caa
+
+ROW = """<tr>
+<td class="p-search-jigyousya"><p class="c-table-textbox u-w150px"><a target="_blank" href="https://www.caa.go.jp/notice/entry/000001/">{name}</a></p></td>
+<td class="p-search-syobun">{action}</td>
+<td class="p-search-torihiki">訪問販売</td>
+<td class="p-search-toriatsu"><p class="c-table-textbox u-w150px">屋根修繕工事等</p></td>
+<td class="p-search-ihankoui"><p class="c-table-textbox u-w150px">勧誘目的等不明示</p></td>
+<td class="p-search-ihankoui"><p class="c-table-textbox u-w150px">法3条</p></td>
+<td class="p-search-syoribi">2026年10月19日</td>
+<td class="p-search-syobung">埼玉県（都道府県）</td>
+</tr>"""
+
+
+def page(*rows, total=2):
+    body = "".join(ROW.format(name=n, action=a) for n, a in rows)
+    return f'<form><input type="hidden" name="token" value="abc123"></form><p>検索結果 {total}件 中 1件 から 20件 を表示</p><table><tbody>{body}</tbody></table>'
+
+
+def test_parse_rows_and_total():
+    html = page(("株式会社一条建設", "業務停止命令（3か月）"), ("(株)テスト商事", "指示"))
+    assert caa.parse_token(html) == "abc123"
+    assert caa.parse_total(html) == 2
+    rows = caa.parse_rows(html)
+    assert len(rows) == 2
+    assert rows[0]["事業者名"] == "株式会社一条建設"
+    assert rows[0]["処分内容"] == "業務停止命令（3か月）"
+    assert rows[0]["違反行為"] == "勧誘目的等不明示" and rows[0]["適用条項"] == "法3条"
+    assert rows[0]["処分日"] == "2026年10月19日" and rows[0]["詳細URL"].endswith("/000001/")
+
+
+def test_normalize_name_ignores_legal_form_position_width_and_symbols():
+    assert caa.normalize_name("株式会社　Ｒ－ｇｒｏｕｐ") == caa.normalize_name("R-group (株)") == "rgroup"
+    assert caa.normalize_name("㈱中央日建サービス") == caa.normalize_name("中央日建サービス株式会社")
+
+
+def test_name_keys_for_individual_trade_names():
+    keys = dict(caa.name_keys("エザキ塗装こと江﨑保之"))
+    assert "エザキ塗装" in keys and "江﨑保之" in keys
+    assert caa.name_keys("あい") == []  # 短すぎる名前は照合しない
+
+
+def test_match_shops_skips_individual_bans_and_dedupes_by_url():
+    actions = caa.parse_rows(page(("株式会社一条建設", "業務停止命令（3か月）"), ("山田 太郎", "業務禁止命令（3か月）"), ("山田 太郎", "指示")))
+    index = caa.build_index(actions)
+    shops = [
+        {"URL": "https://a/", "会社名（商号）": "(株)一条建設", "住所": "埼玉県", "ストア名": "A", "カテゴリー": "x"},
+        {"URL": "https://a/", "会社名（商号）": "(株)一条建設", "住所": "埼玉県", "ストア名": "A", "カテゴリー": "y"},  # 同じ店舗(別カテゴリー)
+        {"URL": "https://b/", "会社名（商号）": "山田太郎", "住所": "", "ストア名": "B"},   # 業務禁止命令だけでなく指示もあるので、一致する
+        {"URL": "https://c/", "会社名（商号）": "別の会社", "住所": "", "ストア名": "C"},
+    ]
+    out = caa.match_shops("yahoo", shops, index)
+    assert [r["URL"] for r in out] == ["https://a/", "https://b/"]
+    assert out[0]["処分を受けた事業者名"] == "株式会社一条建設" and out[0]["処分内容"].startswith("業務停止")
+    only_ban = caa.build_index(caa.parse_rows(page(("山田 太郎", "業務禁止命令（3か月）"))))
+    assert caa.match_shops("yahoo", shops, only_ban) == []
+
+
+class FakeSession:
+    def __init__(self, pages):
+        self.pages, self.posted = pages, []
+
+    def get(self, url, **kw):
+        return FakeResp(page(("x", "指示"), total=0))
+
+    def post(self, url, data=None, **kw):
+        self.posted.append(url)
+        return FakeResp(self.pages[len(self.posted) - 1])
+
+
+class FakeResp:
+    def __init__(self, text):
+        self.text = text
+
+    def raise_for_status(self):
+        pass
+
+
+def test_fetch_all_walks_pages_and_checks_total():
+    p1 = page(*[(f"店{i}", "指示") for i in range(20)], total=21)
+    p2 = page(("店20", "指示"), total=21)
+    s = FakeSession([p1, p2])
+    rows = caa.fetch_all(s, delay=0, sleep=lambda x: None, log=lambda m: None)
+    assert len(rows) == 21
+    assert s.posted[-1].endswith("/search/result2.html")

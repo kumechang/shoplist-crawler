@@ -11,7 +11,7 @@ import time
 import requests
 from urllib.parse import urlsplit
 
-from . import shopify, wix, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
+from . import caa, shopify, wix, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
 from .http import new_session
 
 
@@ -836,6 +836,38 @@ def cmd_changes(args) -> int:
     return 0
 
 
+def cmd_caa_fetch(args) -> int:
+    """消費者庁の執行事例(特定商取引法の行政処分)の一覧を、全ページ取得してCSVにする。"""
+    try:
+        rows = caa.fetch_all(new_session(), delay=args.delay, log=lambda m: print(m, flush=True))
+    except (RuntimeError, requests.RequestException) as e:
+        print(f"エラー: {e}", file=sys.stderr)
+        return 1
+    caa.write_csv(rows, args.out)
+    print(f"{len(rows)} 件を {args.out} に出力しました")
+    return 0
+
+
+def cmd_caa_match(args) -> int:
+    """集めた店舗の会社名を、執行事例の事業者名と照合して、一致した店舗の一覧(処分ごとに1行)をCSVにする。"""
+    actions = caa.read_csv(args.actions)
+    index = caa.build_index(actions)
+    out: list[dict] = []
+    for spec in args.source:
+        site, _, path = spec.partition("=")
+        if not path or not os.path.exists(path):
+            print(f"{site}: DB({path})が無いので飛ばします", file=sys.stderr)
+            continue
+        conn = db.connect(path)
+        shops = db.iter_sample_rows(conn, False, _site(argparse.Namespace(site=site))[2])
+        found = caa.match_shops(site, shops, index)
+        print(f"{site}: 一致 {len({r['URL'] for r in found})} 店舗 / {len(found)} 処分")
+        out.extend(found)
+    caa.write_matches(out, args.out)
+    print(f"{len(out)} 行を {args.out} に出力しました(執行事例 {len(actions)} 件、照合に使う名前 {len(index)} 件)")
+    return 0
+
+
 def cmd_export(args) -> int:
     conn = db.connect(args.db)
     n = db.export_csv(conn, args.out, args.format, args.include_closed, _site(args)[2])
@@ -1130,6 +1162,16 @@ def build_parser() -> argparse.ArgumentParser:
     ch.add_argument("-n", type=int, default=30, help="画面に表示する最大件数")
     ch.add_argument("--out", help="全件をこのCSVに出力する")
     ch.set_defaults(func=cmd_changes)
+
+    cf = sub.add_parser("caa-fetch", help="消費者庁の執行事例(特定商取引法の行政処分)の一覧をCSVにする")
+    cf.add_argument("--out", default="caa_actions.csv")
+    cf.add_argument("--delay", type=float, default=caa.DEFAULT_DELAY)
+    cf.set_defaults(func=cmd_caa_fetch)
+    cm = sub.add_parser("caa-match", help="集めた店舗の会社名を、執行事例の事業者名と照合する")
+    cm.add_argument("--actions", default="caa_actions.csv")
+    cm.add_argument("--source", action="append", default=[], help="モール=DBのパス(例: yahoo=shops.db)。複数指定できる")
+    cm.add_argument("--out", default="caa_matches.csv")
+    cm.set_defaults(func=cmd_caa_match)
 
     e = sub.add_parser("export", help="取得済みの店舗情報をCSVに出力する")
     e.add_argument("--out", default="shops.csv")

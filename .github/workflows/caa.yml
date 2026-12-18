@@ -1,0 +1,86 @@
+name: caa
+
+# 消費者庁「特定商取引法ガイド」の執行事例(特定商取引法の行政処分: https://www.no-trouble.caa.go.jp/search/)を集めて、
+# 集めた店舗(Yahoo・カラーミー・Shopify)の会社名と照合し、「処分歴あり」の店舗の一覧を作る。
+#  ① 執行事例の一覧を、全ページ(20件ずつ)取得する(3秒おき。数分で終わる)
+#  ② 各モールの最新のDBを復元して、会社名を照合する(全角・半角、株式会社の位置、空白・記号の違いは揃える。一致したものだけ)
+#  ③ 一覧と照合結果をS3にアップロードする
+# 照合に使うのは、会社名(商号)だけ。個人に出された「業務禁止命令」は、照合に使わない。
+# 照合結果(店舗の会社名・住所を含む)は、公開しない。Artifact には残さず、S3にだけ置く。
+on:
+  schedule:
+    - cron: "37 4 * * 1" # 毎週月曜 04:37 UTC(執行事例は不定期に追加される)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # 各モールのDB(Artifact)のダウンロードのため
+  id-token: write # AWS(S3)へのOIDC接続のため
+
+concurrency:
+  group: caa
+  cancel-in-progress: false
+
+jobs:
+  caa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Check secrets
+        run: |
+          [ -n "$DB_PASSPHRASE" ] || { echo "::error::Secret DB_PASSPHRASE が未設定です"; exit 1; }
+
+      - name: "① Fetch the enforcement cases"
+        run: shoplist caa-fetch --out caa_actions.csv
+
+      - name: Restore Yahoo DB
+        env: { WORKFLOW_FILE: crawl.yml, ARTIFACT_NAME: shops-data, ENC_FILE: shops.db.enc, DB_FILE: shops.db }
+        run: scripts/restore_db.sh
+      - name: Restore Color Me Shop DB
+        env: { WORKFLOW_FILE: colorme.yml, ARTIFACT_NAME: colorme-data, ENC_FILE: colorme.db.enc, DB_FILE: colorme.db }
+        run: scripts/restore_db.sh
+      - name: Restore Shopify DB
+        env: { WORKFLOW_FILE: shopify.yml, ARTIFACT_NAME: shopify-data, ENC_FILE: shopify.db.enc, DB_FILE: shopify.db }
+        run: scripts/restore_db.sh
+
+      - name: "② Match shop company names"
+        run: |
+          shoplist caa-match --actions caa_actions.csv --source yahoo=shops.db --source colorme=colorme.db --source shopify=shopify.db --out caa_matches.csv | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Check S3 settings
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION_VAR: ${{ vars.AWS_REGION }}
+        run: |
+          [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ] || { echo "::error::S3の設定(変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET)が未設定です"; exit 1; }
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: "③ Upload to S3"
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          day=$(date -u +%Y%m%d)
+          for pair in "caa_actions.csv:caa_actions" "caa_matches.csv:caa_matches"; do
+            src="${pair%%:*}"; base="${pair##*:}"
+            for name in "${base}_${day}.csv" "${base}_latest.csv"; do
+              aws s3 cp "$src" "s3://${S3_BUCKET}/${prefix}/caa/${name}" \
+                --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+            done
+          done
+          msg="S3にアップロードしました: ${prefix}/caa/ の caa_actions_*.csv($(($(wc -l < caa_actions.csv) - 1)) 行目安)と caa_matches_*.csv"
+          echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
