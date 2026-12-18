@@ -1,0 +1,34 @@
+name: gov-probe
+
+# 行政処分の一覧を出している公開ページの形(アクセスできるか、題名、リンク)を調べる。調査用。公開情報だけを扱う。
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: "調べるURL(空白区切り)"
+        required: true
+      keywords:
+        description: "リンクを絞るキーワード(正規表現。省略可)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - name: Probe
+        env:
+          URLS: ${{ inputs.urls }}
+          KW: ${{ inputs.keywords }}
+        run: |
+          if [ -n "$KW" ]; then export KEYWORDS="$KW"; fi
+          python scripts/gov_probe.py $URLS

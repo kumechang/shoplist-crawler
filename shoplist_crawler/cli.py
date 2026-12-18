@@ -11,7 +11,7 @@ import time
 import requests
 from urllib.parse import urlsplit
 
-from . import caa, shopify, wix, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
+from . import caa, gov, shopify, wix, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
 from .http import new_session
 
 
@@ -848,9 +848,28 @@ def cmd_caa_fetch(args) -> int:
     return 0
 
 
+def cmd_gov_fetch(args) -> int:
+    """各省庁・機関が公表している処分の一覧を集める。1つの情報源が失敗しても、ほかは続ける(失敗した情報源があれば終了コード1)。"""
+    session = new_session()
+    rows: list[dict] = []
+    failed = 0
+    for name in args.source or sorted(gov.SOURCES):
+        try:
+            got = gov.SOURCES[name](session, delay=args.delay, log=lambda m: print(m, flush=True))
+        except (RuntimeError, requests.RequestException) as e:
+            print(f"エラー: {name}: {e}", file=sys.stderr)
+            failed += 1
+            continue
+        print(f"{name}: {len(got)} 行")
+        rows.extend(got)
+    gov.write_csv(rows, args.out)
+    print(f"{len(rows)} 行を {args.out} に出力しました")
+    return 1 if failed else 0
+
+
 def cmd_caa_match(args) -> int:
     """集めた店舗の会社名を、執行事例の事業者名と照合して、一致した店舗の一覧(処分ごとに1行)をCSVにする。"""
-    actions = caa.read_csv(args.actions)
+    actions = caa.read_actions(args.actions or ["caa_actions.csv"])
     index = caa.build_index(actions)
     out: list[dict] = []
     for spec in args.source:
@@ -875,8 +894,8 @@ def cmd_export(args) -> int:
         if args.format != "sample":
             print("エラー: --caa は --format sample のときだけ使えます", file=sys.stderr)
             return 1
-        index = caa.build_index(caa.read_csv(args.caa))
-        decorate, extra = (lambda rows: caa.flag_rows(rows, index)), (caa.FLAG_COLUMN,)
+        index = caa.build_index(caa.read_actions(args.caa))
+        decorate, extra = (lambda rows: caa.flag_rows(rows, index)), (caa.FLAG_COLUMN, caa.FLAG_SOURCE_COLUMN)
     n = db.export_csv(conn, args.out, args.format, args.include_closed, _site(args)[2], decorate, extra)
     print(f"{n} 件を {args.out} に出力しました")
     return 0
@@ -1175,10 +1194,16 @@ def build_parser() -> argparse.ArgumentParser:
     cf.add_argument("--delay", type=float, default=caa.DEFAULT_DELAY)
     cf.set_defaults(func=cmd_caa_fetch)
     cm = sub.add_parser("caa-match", help="集めた店舗の会社名を、執行事例の事業者名と照合する")
-    cm.add_argument("--actions", default="caa_actions.csv")
+    cm.add_argument("--actions", action="append", default=None, help="処分の一覧CSV(caa-fetch / gov-fetch の出力)。複数指定できる (default: caa_actions.csv)")
     cm.add_argument("--source", action="append", default=[], help="モール=DBのパス(例: yahoo=shops.db)。複数指定できる")
     cm.add_argument("--out", default="caa_matches.csv")
     cm.set_defaults(func=cmd_caa_match)
+
+    gf = sub.add_parser("gov-fetch", help="各省庁・機関の行政処分・警告の一覧を集めてCSVにする(消費者庁の執行状況、金融庁の無登録業者 など)")
+    gf.add_argument("--source", action="append", choices=sorted(gov.SOURCES), help="集める情報源(複数指定できる。省略すると全部)")
+    gf.add_argument("--out", default="gov_actions.csv")
+    gf.add_argument("--delay", type=float, default=2.0, help="ページ取得の間隔(秒)")
+    gf.set_defaults(func=cmd_gov_fetch)
 
     e = sub.add_parser("export", help="取得済みの店舗情報をCSVに出力する")
     e.add_argument("--out", default="shops.csv")
@@ -1186,7 +1211,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="sample=指定の列(店舗×カテゴリーごとに1行) / full=全項目(1店舗1行)")
     e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="CSVを作るモール (default: yahoo)")
     e.add_argument("--include-closed", action="store_true", help="閉店・削除を検出した店舗(最後に取れた内容)も出力に含める")
-    e.add_argument("--caa", metavar="CSV", help="caa-fetch で作った執行事例のCSV。指定すると、会社名が一致した店舗に「処分歴」列(あり)を足す")
+    e.add_argument("--caa", metavar="CSV", action="append", help="caa-fetch / gov-fetch で作った処分の一覧CSV(複数指定できる)。指定すると、会社名が一致した店舗に「処分歴」「処分歴の根拠法令」列を足す")
     e.set_defaults(func=cmd_export)
 
     m = sub.add_parser("sample", help="取得済みの店舗をランダムに数件表示する")

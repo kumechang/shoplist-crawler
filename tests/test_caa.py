@@ -91,3 +91,19 @@ def test_flag_rows_adds_column():
     rows = [{"URL": "a", "会社名（商号）": "テストショップ(株)"}, {"URL": "b", "会社名（商号）": "別の会社"}, {"URL": "c", "会社名（商号）": ""}]
     out = list(caa.flag_rows(rows, index))
     assert [r[caa.FLAG_COLUMN] for r in out] == ["あり", "", ""]
+    assert [r[caa.FLAG_SOURCE_COLUMN] for r in out] == ["特定商取引法", "", ""]
+
+
+def test_gov_classify_and_flag_multiple_laws():
+    from shoplist_crawler import gov
+    item = {"date": "2026-01-05", "category": "表示", "href": "/notice/entry/1/", "title": "株式会社テストショップに対する景品表示法に基づく措置命令について"}
+    rows = gov.classify_title(item)
+    assert [(r["事業者名"], r["根拠法令"], r["処分内容"]) for r in rows] == [("株式会社テストショップ", "景品表示法", "措置命令")]
+    multi = gov.classify_title({**item, "title": "訪問販売業者【A株式会社、B有限会社】に対する行政処分について"})
+    assert [r["事業者名"] for r in multi] == ["A株式会社", "B有限会社"] and multi[0]["根拠法令"] == "特定商取引法"
+    assert [r["事業者名"] for r in gov.classify_title({**item, "title": "石油製品の販売事業者2社に対する景品表示法に基づく措置命令について"})] == [""]
+    assert gov.classify_title({**item, "title": "株式会社Xに関する注意喚起"}) == []
+    actions = [{"事業者名": "株式会社テストショップ", "処分内容": "業務停止命令", "根拠法令": "特定商取引法"}, *rows]
+    index = caa.build_index(actions)
+    out = list(caa.flag_rows([{"会社名（商号）": "テストショップ(株)"}], index))
+    assert out[0][caa.FLAG_SOURCE_COLUMN] == "景品表示法・特定商取引法"

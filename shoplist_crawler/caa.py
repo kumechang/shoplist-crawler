@@ -139,7 +139,19 @@ def build_index(actions: list[dict]) -> dict[str, list[tuple[dict, str]]]:
     return idx
 
 
-MATCH_FIELDS = ("モール", "URL", "会社名（商号）", "住所", "ストア名", "処分を受けた事業者名", "照合", "処分内容", "取引類型", "取扱商品・役務", "違反行為", "処分日", "処分行政庁", "詳細URL")
+CAA_SOURCE, CAA_LAW = "消費者庁 特定商取引法ガイド(執行事例)", "特定商取引法"
+MATCH_FIELDS = ("モール", "URL", "会社名（商号）", "住所", "ストア名", "処分を受けた事業者名", "照合", "情報源", "根拠法令", "処分内容", "取引類型", "取扱商品・役務", "違反行為", "処分日", "処分行政庁", "詳細URL")
+
+
+def read_actions(paths: list[str]) -> list[dict]:
+    """処分の一覧CSV(caa-fetch / gov-fetch が作ったもの)を、まとめて読む。情報源・根拠法令の列が無いもの(caa-fetch)は、特定商取引法ガイドのものとして扱う。"""
+    out: list[dict] = []
+    for p in paths:
+        for a in read_csv(p):
+            a.setdefault("情報源", CAA_SOURCE)
+            a.setdefault("根拠法令", CAA_LAW)
+            out.append(a)
+    return out
 
 
 def match_shops(site: str, shops, index: dict) -> list[dict]:
@@ -156,24 +168,29 @@ def match_shops(site: str, shops, index: dict) -> list[dict]:
         for a, kind in index[key]:
             out.append({
                 "モール": site, "URL": url, "会社名（商号）": s.get("会社名（商号）") or "", "住所": s.get("住所") or "", "ストア名": s.get("ストア名") or "",
-                "処分を受けた事業者名": a["事業者名"], "照合": kind, "処分内容": a["処分内容"], "取引類型": a["取引類型"], "取扱商品・役務": a["取扱商品・役務"],
-                "違反行為": a["違反行為"], "処分日": a["処分日"], "処分行政庁": a["処分行政庁"], "詳細URL": a["詳細URL"],
+                "処分を受けた事業者名": a["事業者名"], "照合": kind, "情報源": a.get("情報源", CAA_SOURCE), "根拠法令": a.get("根拠法令", CAA_LAW),
+                "処分内容": a.get("処分内容", ""), "取引類型": a.get("取引類型", ""), "取扱商品・役務": a.get("取扱商品・役務", ""),
+                "違反行為": a.get("違反行為", ""), "処分日": a.get("処分日", ""), "処分行政庁": a.get("処分行政庁", ""), "詳細URL": a.get("詳細URL", ""),
             })
     return out
 
 
-FLAG_COLUMN = "処分歴"
+FLAG_COLUMN, FLAG_SOURCE_COLUMN = "処分歴", "処分歴の根拠法令"
 
 
 def flag_rows(rows, index: dict):
-    """店舗の行に「処分歴」列を足して返す: 会社名が処分を受けた事業者名と一致すれば「あり」、そうでなければ空欄。"""
-    cache: dict[str, str] = {}
+    """店舗の行に「処分歴」列と「処分歴の根拠法令」列を足して返す: 会社名が処分を受けた事業者名と一致すれば「あり」と根拠法令(複数なら「・」でつなぐ)、そうでなければ空欄。"""
+    cache: dict[str, tuple[str, str]] = {}
     for r in rows:
         name = r.get("会社名（商号）") or ""
         if name not in cache:
             key = normalize_name(name)
-            cache[name] = "あり" if len(key) >= MIN_KEY and key in index else ""
-        yield {**r, FLAG_COLUMN: cache[name]}
+            if len(key) >= MIN_KEY and key in index:
+                laws = sorted({a.get("根拠法令") or CAA_LAW for a, _ in index[key]})
+                cache[name] = ("あり", "・".join(laws))
+            else:
+                cache[name] = ("", "")
+        yield {**r, FLAG_COLUMN: cache[name][0], FLAG_SOURCE_COLUMN: cache[name][1]}
 
 
 def write_matches(rows: list[dict], path: str) -> None:
