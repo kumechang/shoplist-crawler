@@ -3,7 +3,7 @@ name = "shoplist-crawler"
 version = "0.1.0"
 description = "Yahoo!ショッピングの各店舗の「会社概要」ページ情報を集める個人用ツール"
 requires-python = ">=3.10"
-dependencies = ["requests>=2.31", "pypdf>=4"]
+dependencies = ["requests>=2.31", "pypdf>=4", "cryptography>=3.1"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

@@ -856,8 +856,8 @@ def cmd_gov_fetch(args) -> int:
     for name in args.source or sorted(gov.SOURCES):
         try:
             got = gov.SOURCES[name](session, delay=args.delay, log=lambda m: print(m, flush=True))
-        except (RuntimeError, requests.RequestException) as e:
-            print(f"エラー: {name}: {e}", file=sys.stderr)
+        except Exception as e:  # 1つの情報源の失敗(形式の変更、読み取りの失敗など)で、ほかの情報源を止めない
+            print(f"エラー: {name}: {type(e).__name__}: {e}", file=sys.stderr)
             failed += 1
             continue
         print(f"{name}: {len(got)} 行")
