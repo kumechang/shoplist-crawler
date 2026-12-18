@@ -2,6 +2,7 @@
 
 情報源ごとに関数を分けてある(fetch_xxx)。どれも「公表されている一覧ページ・ファイルを、間隔をあけて取る」だけ。
   caa-enforcement … 消費者庁「執行状況」(景品表示法の措置命令・課徴金納付命令、特定商取引法の処分、ほか)
+  ppc             … 個人情報保護委員会「報道発表」のうち、個人情報保護法に基づく行政上の対応(指導・勧告・命令)
   fsa             … 金融庁「無登録で金融商品取引業を行う者の名称等」(警告書を出した無登録業者。Excel)
 """
 from __future__ import annotations
@@ -160,4 +161,41 @@ def fetch_fsa(session, delay: float = 2.0, sleep=time.sleep, log=print) -> list[
     return out
 
 
-SOURCES = {"caa-enforcement": fetch_caa_enforcement, "fsa": fetch_fsa}
+# --- 個人情報保護委員会 ------------------------------------------------------
+PPC_BASE = "https://www.ppc.go.jp"
+_PPC_ITEM = re.compile(r'<time datetime="\s*(\d{4}-\d{2}-\d{2})\s*"[^>]*>[^<]*</time><div class="news-text"><a href="(/news/press/[^"]+)"[^>]*>(.*?)</a>', re.S)
+
+
+def parse_ppc(page: str) -> list[dict]:
+    """個人情報保護委員会の報道発表(年度ページ)から、処分に当たる記事の行を作る。「X に対する…行政上の対応」「X への勧告」など。"""
+    out = []
+    for d, href, title in _PPC_ITEM.findall(page):
+        title = _text(title)
+        if not re.search(r"行政上の対応|勧告|命令|指導", title) or re.search(r"改善状況|運用|四半期|年次", title):
+            continue
+        head = re.split(r"に対する|への|に係る", title, 1)[0]
+        head = re.sub(r"[（(].*?[）)]", "", head).strip()
+        names = [] if re.search(r"\d+社|事業者|会社及び|保険", head) and not re.search(r"株式会社|有限会社|合同会社", head) else split_names(head)
+        kind = "命令" if "命令" in title else ("勧告" if "勧告" in title else "行政上の対応(指導等)")
+        base = dict(情報源="個人情報保護委員会 報道発表", 根拠法令="個人情報保護法", 処分内容=kind, 違反行為=title, 処分日=d, 処分行政庁="個人情報保護委員会", 詳細URL=PPC_BASE + href)
+        out.extend(row(**{**base, "事業者名": n}) for n in (names or [""]))
+    return out
+
+
+def fetch_ppc(session, first_year: int = 2022, delay: float = 2.0, sleep=time.sleep, log=print) -> list[dict]:
+    out: list[dict] = []
+    year = first_year
+    while True:
+        r = session.get(f"{PPC_BASE}/news/press/{year}/", timeout=30)
+        if r.status_code in (403, 404):
+            break
+        r.raise_for_status()
+        got = parse_ppc(r.content.decode("utf-8", "replace"))
+        log(f"個人情報保護委員会 {year}年度: 処分 {len(got)} 行")
+        out.extend(got)
+        year += 1
+        sleep(delay)
+    return out
+
+
+SOURCES = {"caa-enforcement": fetch_caa_enforcement, "fsa": fetch_fsa, "ppc": fetch_ppc}

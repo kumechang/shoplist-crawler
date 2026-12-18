@@ -2,6 +2,7 @@ name: caa
 
 # 消費者庁「特定商取引法ガイド」の執行事例(特定商取引法の行政処分: https://www.no-trouble.caa.go.jp/search/)を集めて、
 # 集めた店舗(Yahoo・カラーミー・Shopify)の会社名と照合し、「処分歴あり」の店舗の一覧を作る。
+# あわせて、ほかの省庁・機関の一覧(gov-fetch: 消費者庁の執行状況、金融庁の無登録業者、個人情報保護委員会)も集めて、照合に使う。
 #  ① 執行事例の一覧を、全ページ(20件ずつ)取得する(3秒おき。数分で終わる)
 #  ② 各モールの最新のDBを復元して、会社名を照合する(全角・半角、株式会社の位置、空白・記号の違いは揃える。一致したものだけ)
 #  ③ 一覧と照合結果をS3にアップロードする
@@ -43,6 +44,11 @@ jobs:
       - name: "① Fetch the enforcement cases"
         run: shoplist caa-fetch --out caa_actions.csv
 
+      # 消費者庁の執行状況(景品表示法の措置命令・課徴金)・金融庁の無登録業者・個人情報保護委員会の行政上の対応。1つの情報源が失敗しても、ほかは続ける
+      - name: "① Fetch other government lists"
+        run: |
+          shoplist gov-fetch --out gov_actions.csv | tee -a "$GITHUB_STEP_SUMMARY" || echo "::warning::一部の情報源の取得に失敗しました(取れた分だけで続けます)"
+
       - name: Restore Yahoo DB
         env: { WORKFLOW_FILE: crawl.yml, ARTIFACT_NAME: shops-data, ENC_FILE: shops.db.enc, DB_FILE: shops.db }
         run: scripts/restore_db.sh
@@ -55,7 +61,7 @@ jobs:
 
       - name: "② Match shop company names"
         run: |
-          shoplist caa-match --actions caa_actions.csv --source yahoo=shops.db --source colorme=colorme.db --source shopify=shopify.db --out caa_matches.csv | tee -a "$GITHUB_STEP_SUMMARY"
+          shoplist caa-match --actions caa_actions.csv --actions gov_actions.csv --source yahoo=shops.db --source colorme=colorme.db --source shopify=shopify.db --out caa_matches.csv | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Check S3 settings
         env:
@@ -75,21 +81,21 @@ jobs:
         run: |
           prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
           day=$(date -u +%Y%m%d)
-          for pair in "caa_actions.csv:caa_actions" "caa_matches.csv:caa_matches"; do
-            src="${pair%%:*}"; base="${pair##*:}"
+          for pair in "caa_actions.csv:caa_actions:caa" "gov_actions.csv:gov_actions:gov" "caa_matches.csv:caa_matches:caa"; do
+            IFS=: read -r src base dir <<<"$pair"
             for name in "${base}_${day}.csv" "${base}_latest.csv"; do
-              aws s3 cp "$src" "s3://${S3_BUCKET}/${prefix}/caa/${name}" \
+              aws s3 cp "$src" "s3://${S3_BUCKET}/${prefix}/${dir}/${name}" \
                 --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
             done
           done
           # 店舗CSV(11列+「処分歴」列)も、最新の執行事例で作り直して上げる(各モールの収集が止まっていても、処分歴の更新が反映される)
           for pair in "yahoo:shops.db:shops.csv:yahoo" "colorme:colorme.db:colorme.csv:colorme" "shopify:shopify.db:shopify.csv:shopify"; do
             IFS=: read -r site dbf csvf dir <<<"$pair"
-            shoplist --db "$dbf" export --site "$site" --caa caa_actions.csv --out "$csvf"
+            shoplist --db "$dbf" export --site "$site" --caa caa_actions.csv --caa gov_actions.csv --out "$csvf"
             for name in "${site}_${day}.csv" "${site}_latest.csv"; do
               aws s3 cp "$csvf" "s3://${S3_BUCKET}/${prefix}/${dir}/${name}" \
                 --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
             done
           done
-          msg="S3にアップロードしました: ${prefix}/caa/ の caa_actions_*.csv($(($(wc -l < caa_actions.csv) - 1)) 行目安)と caa_matches_*.csv"
+          msg="S3にアップロードしました: ${prefix}/caa/ の caa_actions_*.csv($(($(wc -l < caa_actions.csv) - 1)) 行目安)と caa_matches_*.csv、${prefix}/gov/ の gov_actions_*.csv($(($(wc -l < gov_actions.csv) - 1)) 行目安)"
           echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
