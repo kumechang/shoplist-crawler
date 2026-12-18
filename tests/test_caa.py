@@ -122,3 +122,16 @@ def test_address_required_when_action_has_location():
     found = caa.match_shops("yahoo", shops, index)
     assert [r["URL"] for r in found] == ["a"]
     assert [r[caa.FLAG_COLUMN] for r in caa.flag_rows(shops, index)] == ["あり", "", "", ""]
+
+
+def test_domain_match_and_ccj_parse():
+    from shoplist_crawler import gov
+    text = ("取得日：2025/3/27\nBass専門ショップ https:// bass.globent.live 玩具、他 商品未着 2026/6/17\n"
+            "取得日：2025/1/14\nKAWARA HONTEN https:// rbmc.senorawooly.c\nom/ 日用品、衣類、時計 商品未着\nいます。\n2025/3/26\n")
+    rows = gov.parse_ccj(text)
+    assert [r["ドメイン"] for r in rows] == ["bass.globent.live", "rbmc.senorawooly.com"]
+    index = caa.build_index(rows)
+    shops = [{"URL": "https://bass.globent.live/", "会社名（商号）": ""}, {"URL": "https://shop.rbmc.senorawooly.com/x", "会社名（商号）": ""},
+             {"URL": "https://example.com/", "会社名（商号）": ""}]
+    assert [r["URL"] for r in caa.match_shops("shopify", shops, index)] == ["https://bass.globent.live/", "https://shop.rbmc.senorawooly.com/x"]
+    assert [r[caa.FLAG_SOURCE_COLUMN] for r in caa.flag_rows(shops, index)] == ["悪質通販サイト情報", "悪質通販サイト情報", ""]

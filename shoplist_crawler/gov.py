@@ -3,6 +3,7 @@
 情報源ごとに関数を分けてある(fetch_xxx)。どれも「公表されている一覧ページ・ファイルを、間隔をあけて取る」だけ。
   caa-enforcement … 消費者庁「執行状況」(景品表示法の措置命令・課徴金納付命令、特定商取引法の処分、ほか)
   ppc             … 個人情報保護委員会「報道発表」のうち、個人情報保護法に基づく行政上の対応(指導・勧告・命令)
+  ccj             … 国民生活センター「悪質通販サイト情報」(PDF。偽・悪質通販サイトのドメイン。会社名ではなくドメインで店舗と照合する)
   fsa             … 金融庁「無登録で金融商品取引業を行う者の名称等」(警告書を出した無登録業者。Excel)
 """
 from __future__ import annotations
@@ -15,7 +16,7 @@ import time
 import zipfile
 import xml.etree.ElementTree as ET
 
-GOV_FIELDS = ("情報源", "根拠法令", "事業者名", "所在地", "処分内容", "違反行為", "処分日", "処分行政庁", "詳細URL")
+GOV_FIELDS = ("情報源", "根拠法令", "事業者名", "ドメイン", "所在地", "処分内容", "違反行為", "処分日", "処分行政庁", "詳細URL")
 CAA_BASE = "https://www.caa.go.jp"
 FSA_BASE = "https://www.fsa.go.jp"
 
@@ -198,4 +199,46 @@ def fetch_ppc(session, first_year: int = 2022, delay: float = 2.0, sleep=time.sl
     return out
 
 
-SOURCES = {"caa-enforcement": fetch_caa_enforcement, "fsa": fetch_fsa, "ppc": fetch_ppc}
+# --- 国民生活センター「悪質通販サイト情報」(PDF) ----------------------------
+CCJ_PDF = "https://www.kokusen.go.jp/soudan_now/pdf/online-shopping-scams.pdf"
+_CCJ_URL = re.compile(r"https?://(?:www\.)?\s*(?P<dom>[A-Za-z0-9][A-Za-z0-9.\-]*)(?P<slash>/?)(?P<tail>[^\n]*)\n(?P<next>[^\n]*)")
+
+
+def parse_ccj(text: str) -> list[dict]:
+    """悪質通販サイト情報のPDFの文字列から、サイトごとの行を作る。
+    1件は「取得日：…」の行から始まり、サイト名、URL(「https://」と「ドメイン」の欄が分かれ、ドメインが行末で折り返されることがある)、商品、区分、備考、掲載日が続く。
+    折り返し: URLの行がドメインの途中で終わり(「/」も後ろの文字も無い)、次の行の先頭がドメインの残り。"""
+    out = []
+    for blk in text.split("取得日：")[1:]:
+        m = _CCJ_URL.search(blk)
+        kind = re.search(r"商品未着|商品違い|模倣品販売", blk)
+        dates = re.findall(r"\d{4}/\d{1,2}/\d{1,2}", blk)
+        if not (m and kind and len(dates) >= 2):
+            continue
+        dom = m.group("dom")
+        if not m.group("slash") and not m.group("tail").strip():
+            rest = re.match(r"\s*([A-Za-z0-9.\-]+)", m.group("next"))
+            if rest:
+                dom += rest.group(1)
+        name = re.split(r"https?://", blk, 1)[0].split("\n", 1)[-1].replace("\n", "").strip()
+        note = "閉鎖" if "サイト閉鎖" in blk else ""
+        out.append(row(情報源="国民生活センター 悪質通販サイト情報", 根拠法令="悪質通販サイト情報", ドメイン=dom.lower().strip("."), 処分内容=kind.group(0),
+                       違反行為=f"サイト名「{name}」" + (f" ({note})" if note else ""), 処分日=dates[-1],
+                       処分行政庁="国民生活センター 越境消費者センター", 詳細URL=CCJ_PDF))
+    return out
+
+
+def fetch_ccj(session, delay: float = 2.0, sleep=time.sleep, log=print) -> list[dict]:
+    import pypdf  # PDFの文字を取り出す(標準では入っていない)
+    r = session.get(CCJ_PDF, timeout=90)
+    r.raise_for_status()
+    text = "\n".join((p.extract_text() or "") for p in pypdf.PdfReader(io.BytesIO(r.content)).pages)
+    rows = parse_ccj(text)
+    nums = len(re.findall(r"取得日：", text))
+    log(f"国民生活センター 悪質通販サイト: {len(rows)} 件(PDF内の取得日の記載 {nums} 件)")
+    if not rows:
+        raise RuntimeError("悪質通販サイトを1件も読み取れませんでした(PDFの形式が変わった可能性)")
+    return rows
+
+
+SOURCES = {"caa-enforcement": fetch_caa_enforcement, "fsa": fetch_fsa, "ppc": fetch_ppc, "ccj": fetch_ccj}

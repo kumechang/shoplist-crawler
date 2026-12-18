@@ -12,6 +12,7 @@ import math
 import re
 import time
 import unicodedata
+from urllib.parse import urlsplit
 
 BASE = "https://www.no-trouble.caa.go.jp"
 SEARCH_URL = BASE + "/search/"
@@ -156,6 +157,8 @@ def build_index(actions: list[dict]) -> dict[str, list[tuple[dict, str]]]:
             continue
         for key, kind in name_keys(a.get("事業者名") or ""):
             idx.setdefault(key, []).append((a, kind))
+        if (a.get("ドメイン") or "").strip():  # 悪質通販サイトなど、ドメインで照合するもの
+            idx.setdefault("domain:" + a["ドメイン"].strip().lower(), []).append((a, "ドメイン"))
     return idx
 
 
@@ -174,6 +177,24 @@ def read_actions(paths: list[str]) -> list[dict]:
     return out
 
 
+def host_keys(url: str) -> list[str]:
+    """店舗のURLのホスト名から、ドメイン照合用のキー(ホスト名と、その親ドメイン。2階層まで)を作る。"""
+    host = (urlsplit(url or "").hostname or "").lower()
+    labels = host[4:].split(".") if host.startswith("www.") else host.split(".")
+    return ["domain:" + ".".join(labels[i:]) for i in range(max(len(labels) - 1, 0))]
+
+
+def find_hits(index: dict, name: str, addr: str, url: str) -> list[tuple[dict, str]]:
+    """店舗の会社名・住所・URLに当たる処分を [(処分, 照合の種類)] で返す。"""
+    hits: list[tuple[dict, str]] = []
+    key = normalize_name(name)
+    if len(key) >= MIN_KEY:
+        hits += [(a, k) for a, k in index.get(key, ()) if addr_ok(a, addr)]
+    for hk in host_keys(url):
+        hits += index.get(hk, [])
+    return hits
+
+
 def match_shops(site: str, shops, index: dict) -> list[dict]:
     """shops: 店舗の行(sample形式の dict)のイテラブル。会社名が処分を受けた事業者名と一致した店舗を、処分ごとに1行で返す。"""
     out, seen = [], set()
@@ -182,15 +203,13 @@ def match_shops(site: str, shops, index: dict) -> list[dict]:
         if (site, url) in seen:
             continue
         seen.add((site, url))
-        key = normalize_name(s.get("会社名（商号）") or "")
-        if len(key) < MIN_KEY or key not in index:
+        hits = find_hits(index, s.get("会社名（商号）") or "", s.get("住所") or "", url)
+        if not hits:
             continue
-        for a, kind in index[key]:
-            if not addr_ok(a, s.get("住所") or ""):
-                continue
+        for a, kind in hits:
             out.append({
                 "モール": site, "URL": url, "会社名（商号）": s.get("会社名（商号）") or "", "住所": s.get("住所") or "", "ストア名": s.get("ストア名") or "",
-                "処分を受けた事業者名": a["事業者名"], "照合": kind, "情報源": a.get("情報源", CAA_SOURCE), "根拠法令": a.get("根拠法令", CAA_LAW),
+                "処分を受けた事業者名": a.get("事業者名") or a.get("ドメイン", ""), "照合": kind, "情報源": a.get("情報源", CAA_SOURCE), "根拠法令": a.get("根拠法令", CAA_LAW),
                 "処分内容": a.get("処分内容", ""), "取引類型": a.get("取引類型", ""), "取扱商品・役務": a.get("取扱商品・役務", ""),
                 "違反行為": a.get("違反行為", ""), "処分日": a.get("処分日", ""), "処分行政庁": a.get("処分行政庁", ""), "詳細URL": a.get("詳細URL", ""),
             })
@@ -202,15 +221,14 @@ FLAG_COLUMN, FLAG_SOURCE_COLUMN = "処分歴", "処分歴の根拠法令"
 
 def flag_rows(rows, index: dict):
     """店舗の行に「処分歴」列と「処分歴の根拠法令」列を足して返す: 会社名が処分を受けた事業者名と一致すれば「あり」と根拠法令(複数なら「・」でつなぐ)、そうでなければ空欄。"""
-    cache: dict[tuple[str, str], tuple[str, str]] = {}
+    cache: dict[tuple[str, str, str], tuple[str, str]] = {}
     for r in rows:
-        name, addr = r.get("会社名（商号）") or "", r.get("住所") or ""
-        if (name, addr) not in cache:
-            key = normalize_name(name)
-            hits = [a for a, _ in index.get(key, ()) if addr_ok(a, addr)] if len(key) >= MIN_KEY else []
-            laws = sorted({a.get("根拠法令") or CAA_LAW for a in hits})
-            cache[(name, addr)] = ("あり", "・".join(laws)) if hits else ("", "")
-        yield {**r, FLAG_COLUMN: cache[(name, addr)][0], FLAG_SOURCE_COLUMN: cache[(name, addr)][1]}
+        ck = (r.get("会社名（商号）") or "", r.get("住所") or "", r.get("URL") or "")
+        if ck not in cache:
+            hits = find_hits(index, *ck)
+            laws = sorted({a.get("根拠法令") or CAA_LAW for a, _ in hits})
+            cache[ck] = ("あり", "・".join(laws)) if hits else ("", "")
+        yield {**r, FLAG_COLUMN: cache[ck][0], FLAG_SOURCE_COLUMN: cache[ck][1]}
 
 
 def write_matches(rows: list[dict], path: str) -> None:
