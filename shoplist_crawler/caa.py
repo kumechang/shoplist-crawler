@@ -128,6 +128,26 @@ def name_keys(business: str) -> list[tuple[str, str]]:
     return keys
 
 
+_ADDR = re.compile(r"^(.{2,3}?[都道府県])(.+?[市区町村郡])")
+
+
+def addr_key(addr: str) -> str:
+    """住所から「都道府県+市区町村」を取り出す(照合用)。取れなければ空。"""
+    t = re.sub(r"[\s〒]|\d{3}-?\d{4}", "", unicodedata.normalize("NFKC", addr or ""))
+    m = _ADDR.match(t)
+    return m.group(1) + m.group(2) if m else ""
+
+
+def addr_ok(action: dict, shop_addr: str) -> bool:
+    """処分の一覧に所在地がある場合(金融庁の無登録業者など)は、店舗の住所の「都道府県+市区町村」も一致したときだけ一致とする。
+    同名の別会社を拾わないため。所在地が「不明」などで確かめられないものは、一致にしない。所在地の無い一覧は、名前だけで判断する。"""
+    loc = (action.get("所在地") or "").strip()
+    if not loc:
+        return True
+    k = addr_key(loc)
+    return bool(k) and k == addr_key(shop_addr)
+
+
 def build_index(actions: list[dict]) -> dict[str, list[tuple[dict, str]]]:
     """正規化した名前 → [(処分, 種類)]。個人に出される「業務禁止命令」は、会社名との照合には使わない。"""
     idx: dict[str, list[tuple[dict, str]]] = {}
@@ -166,6 +186,8 @@ def match_shops(site: str, shops, index: dict) -> list[dict]:
         if len(key) < MIN_KEY or key not in index:
             continue
         for a, kind in index[key]:
+            if not addr_ok(a, s.get("住所") or ""):
+                continue
             out.append({
                 "モール": site, "URL": url, "会社名（商号）": s.get("会社名（商号）") or "", "住所": s.get("住所") or "", "ストア名": s.get("ストア名") or "",
                 "処分を受けた事業者名": a["事業者名"], "照合": kind, "情報源": a.get("情報源", CAA_SOURCE), "根拠法令": a.get("根拠法令", CAA_LAW),
@@ -180,17 +202,15 @@ FLAG_COLUMN, FLAG_SOURCE_COLUMN = "処分歴", "処分歴の根拠法令"
 
 def flag_rows(rows, index: dict):
     """店舗の行に「処分歴」列と「処分歴の根拠法令」列を足して返す: 会社名が処分を受けた事業者名と一致すれば「あり」と根拠法令(複数なら「・」でつなぐ)、そうでなければ空欄。"""
-    cache: dict[str, tuple[str, str]] = {}
+    cache: dict[tuple[str, str], tuple[str, str]] = {}
     for r in rows:
-        name = r.get("会社名（商号）") or ""
-        if name not in cache:
+        name, addr = r.get("会社名（商号）") or "", r.get("住所") or ""
+        if (name, addr) not in cache:
             key = normalize_name(name)
-            if len(key) >= MIN_KEY and key in index:
-                laws = sorted({a.get("根拠法令") or CAA_LAW for a, _ in index[key]})
-                cache[name] = ("あり", "・".join(laws))
-            else:
-                cache[name] = ("", "")
-        yield {**r, FLAG_COLUMN: cache[name][0], FLAG_SOURCE_COLUMN: cache[name][1]}
+            hits = [a for a, _ in index.get(key, ()) if addr_ok(a, addr)] if len(key) >= MIN_KEY else []
+            laws = sorted({a.get("根拠法令") or CAA_LAW for a in hits})
+            cache[(name, addr)] = ("あり", "・".join(laws)) if hits else ("", "")
+        yield {**r, FLAG_COLUMN: cache[(name, addr)][0], FLAG_SOURCE_COLUMN: cache[(name, addr)][1]}
 
 
 def write_matches(rows: list[dict], path: str) -> None:

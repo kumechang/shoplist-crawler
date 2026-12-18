@@ -107,3 +107,18 @@ def test_gov_classify_and_flag_multiple_laws():
     index = caa.build_index(actions)
     out = list(caa.flag_rows([{"会社名（商号）": "テストショップ(株)"}], index))
     assert out[0][caa.FLAG_SOURCE_COLUMN] == "景品表示法・特定商取引法"
+
+
+def test_address_required_when_action_has_location():
+    fsa = {"事業者名": "株式会社クローバー", "処分内容": "警告書の発出", "根拠法令": "金融商品取引法", "所在地": "東京都港区六本木6-10-1"}
+    unknown = {"事業者名": "株式会社ナゾ", "処分内容": "警告書の発出", "根拠法令": "金融商品取引法", "所在地": "不明"}
+    index = caa.build_index([fsa, unknown])
+    shops = [
+        {"URL": "a", "会社名（商号）": "株式会社クローバー", "住所": "〒106-0032 東京都港区六本木1-2-3"},
+        {"URL": "b", "会社名（商号）": "株式会社クローバー", "住所": "大阪府大阪市北区1-1"},
+        {"URL": "c", "会社名（商号）": "株式会社クローバー", "住所": ""},
+        {"URL": "d", "会社名（商号）": "株式会社ナゾ", "住所": "東京都港区1-1"},
+    ]
+    found = caa.match_shops("yahoo", shops, index)
+    assert [r["URL"] for r in found] == ["a"]
+    assert [r[caa.FLAG_COLUMN] for r in caa.flag_rows(shops, index)] == ["あり", "", "", ""]
