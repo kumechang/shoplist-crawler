@@ -4,7 +4,7 @@
   caa-enforcement … 消費者庁「執行状況」(景品表示法の措置命令・課徴金納付命令、特定商取引法の処分、ほか)
   ppc             … 個人情報保護委員会「報道発表」のうち、個人情報保護法に基づく行政上の対応(指導・勧告・命令)
   ccj             … 国民生活センター「悪質通販サイト情報」(PDF。偽・悪質通販サイトのドメイン。会社名ではなくドメインで店舗と照合する)
-  mlit            … 国土交通省「ネガティブ情報等検索サイト」(建設業・宅建業・鉄道・船舶・航空・自動車整備ほか、事業者の分野18。個人の資格者は対象外)
+  mlit            … 国土交通省「ネガティブ情報等検索サイト」(建設業・宅建業・鉄道・船舶・航空・自動車整備ほか、事業者の分野18)、バス・タクシー・トラックの行政処分、観光庁の旅行業者等の行政処分。個人は対象外
   fsa             … 金融庁「無登録で金融商品取引業を行う者の名称等」(警告書を出した無登録業者。Excel)
 """
 from __future__ import annotations
@@ -14,6 +14,7 @@ import html as htmlmod
 import io
 import re
 import time
+import unicodedata
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -107,7 +108,9 @@ def read_xlsx_rows(data: bytes) -> list[list[str]]:
     shared: list[str] = []
     if "xl/sharedStrings.xml" in z.namelist():
         for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", _NS):
-            shared.append("".join(t.text or "" for t in si.iter("{%s}t" % _NS["m"])))
+            # ふりがな(rPh)は除く。直下の t と、書式つきの r の中の t だけを読む
+            parts = [t.text or "" for t in si.findall("m:t", _NS)] + [t.text or "" for r in si.findall("m:r", _NS) for t in r.findall("m:t", _NS)]
+            shared.append("".join(parts))
     sheet = sorted(n for n in z.namelist() if n.startswith("xl/worksheets/sheet"))[0]
     rows = []
     for r in ET.fromstring(z.read(sheet)).iter("{%s}row" % _NS["m"]):
@@ -245,7 +248,7 @@ def fetch_ccj(session, delay: float = 2.0, sleep=time.sleep, log=print) -> list[
 # --- 国土交通省 ネガティブ情報等検索サイト ---------------------------------------
 MLIT_URL = "https://www.mlit.go.jp/nega-inf/cgi-bin/search.cgi"
 # 事業者の分野。一級建築士・建築基準適合判定資格者・構造計算適合判定資格者・不動産鑑定士・建築物調査員(個人の資格者)は、個人の処分なので集めない。
-# バス・タクシー・トラックは別のシステム(jidosha/anzen/03punishment)、旅行業者は観光庁のページで、ここには含まれない。
+# バス・タクシー・トラックは別のシステム(fetch_mlit_jidosha)、旅行業者は観光庁のページ(fetch_mlit_travel)。fetch_mlit_all がまとめて集める。
 MLIT_SECTORS = {
     "siteikakunin": "指定確認検査機関", "tourokujuutaku": "登録住宅性能評価機関", "siteikouzou": "指定構造計算適合性判定機関",
     "kensetugyousya": "建設業者", "sokuryou": "測量業者", "kensetukonsaru": "建設コンサルタント", "tisitu": "地質調査業者", "hosyou": "補償コンサルタント",
@@ -320,6 +323,113 @@ def fetch_mlit(session, delay: float = 1.5, sleep=time.sleep, log=print) -> list
     return out
 
 
-SOURCES = {"caa-enforcement": fetch_caa_enforcement, "fsa": fetch_fsa, "ppc": fetch_ppc, "ccj": fetch_ccj, "mlit": fetch_mlit}
+# --- 国土交通省: バス・タクシー・トラック(自動車運送事業者の行政処分。別システム。EUC-JP) ---------
+MLIT_JIDOSHA = "https://www.mlit.go.jp/jidosha/anzen/03punishment/cgi-bin/"
+_JIDOSHA_MODES = {"1": "一般貨物", "5": "軽貨物", "2": "タクシー", "3": "乗合バス", "4": "貸切バス"}
+
+
+def _wareki(t: str) -> str:
+    """「令和3年11月1日」「R8.7.8」のような日付を、2021-11-01 の形にする。"""
+    t = unicodedata.normalize("NFKC", t or "").strip()
+    m = re.match(r"(令和|平成|[RH])\.?\s*(\d+)[年.]\s*(\d+)[月.]\s*(\d+)", t)
+    if not m:
+        return t
+    base = 2018 if m.group(1) in ("令和", "R") else 1988
+    return f"{base + int(m.group(2))}-{int(m.group(3)):02d}-{int(m.group(4)):02d}"
+
+
+def parse_jidosha(page: str, label: str) -> list[dict]:
+    """自動車運送事業者の処分一覧。事業者名の欄は「会社名(法人番号…)代表者○○」。法人番号の無い行は個人(個人タクシー・軽貨物の個人事業主など)なので集めない。代表者の名前も集めない。"""
+    out = []
+    for tr in re.findall(r"<tr><td class=\"textCenter\">.*?</tr>", page, re.S):
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)
+        if len(cells) < 6:
+            continue
+        name_cell = unicodedata.normalize("NFKC", _text(cells[2]))
+        m = re.match(r"(.+?)\s*[（(]法人番号\s*(\d+)\s*[）)]", name_cell)
+        if not m:
+            continue
+        link = re.search(r'href="(details\.cgi\?[^"]+)"', cells[0])
+        out.append(row(情報源=f"国土交通省 自動車運送事業者の行政処分({label})", 根拠法令=f"国土交通省所管法令({label})", 事業者名=m.group(1).strip(), 所在地=_text(cells[3]),
+                       処分内容="行政処分", 違反行為=f"法人番号 {m.group(2)} 違反点数 事業者{_text(cells[4])}/営業所{_text(cells[5])}", 処分日=_wareki(_text(cells[1])),
+                       処分行政庁="国土交通省(運輸局等)", 詳細URL=MLIT_JIDOSHA + (htmlmod.unescape(link.group(1)) if link else "search.cgi")))
+    return out
+
+
+def fetch_mlit_jidosha(session, delay: float = 1.5, sleep=time.sleep, log=print) -> list[dict]:
+    out: list[dict] = []
+    for mode, label in _JIDOSHA_MODES.items():
+        r = session.post(MLIT_JIDOSHA + "list.cgi", data={"mode": mode, "year": "0", "month": "0", "day": "0", "ken": "0", "rui": "0", "tensu": "0", "gyosya": "", "Submit": "検索"}, timeout=120)
+        r.raise_for_status()
+        page = r.content.decode("euc-jp", "replace")
+        total = re.search(r'class="total">(\d+)</strong>', page)
+        got = parse_jidosha(page, label)
+        if not total:
+            raise RuntimeError(f"国土交通省 {label}: 結果の表を読み取れません(ページの形式が変わった可能性)")
+        log(f"国土交通省 {label}: 表示 {total.group(1)} 件のうち法人 {len(got)} 件")
+        out.extend(got)
+        sleep(delay)
+    return out
+
+
+# --- 観光庁: 旅行業者等に対する行政処分情報(Excel) -----------------------------
+KANKO_PAGE = "https://www.mlit.go.jp/kankocho/page06_000172.html"
+
+
+def _excel_date(v: str) -> str:
+    """Excelの日付(1900年からの日数)を 2026-07-08 の形にする。日付でなければそのまま。"""
+    import datetime
+    try:
+        return (datetime.date(1899, 12, 30) + datetime.timedelta(days=int(float(v)))).isoformat()
+    except (ValueError, OverflowError):
+        return _wareki(v)
+
+
+def parse_travel(rows: list[list[str]], url: str) -> list[dict]:
+    out = []
+    head = None
+    for r in rows:
+        if head is None:
+            if "事業者名" in r and "処分日" in r:
+                head = {h.strip(): i for i, h in enumerate(r)}
+            continue
+        g = lambda k: (r[head[k]].strip() if k in head and head[k] < len(r) else "")
+        if not g("事業者名"):
+            continue
+        addr = re.sub(r"\s+", "", g("営業所住所"))
+        agency = g("行政庁")
+        if not re.match(r".{2,3}?[都道府県]", addr) and re.search(r"[都道府県]$", agency):  # 「大阪市中央区…」のように県名が無いものは、処分した行政庁(府県)を補う
+            addr = agency + addr
+        period = " ".join(g("期間").split())
+        period = _excel_date(period) if period.isdigit() else period
+        what = " ".join(g("違反行為の概要").split())
+        out.append(row(情報源="観光庁 旅行業者等に対する行政処分情報", 根拠法令="旅行業法", 事業者名=" ".join(g("事業者名").split()), 所在地=addr,
+                       処分内容=" ".join(g("処分内容").split()), 違反行為=(f"期間 {period} / " if period and period != "-" else "") + what,
+                       処分日=_excel_date(g("処分日")), 処分行政庁=agency, 詳細URL=url))
+    return out
+
+
+def fetch_mlit_travel(session, delay: float = 1.5, sleep=time.sleep, log=print) -> list[dict]:
+    r = session.get(KANKO_PAGE, timeout=60)
+    r.raise_for_status()
+    page = r.content.decode("utf-8", "replace")
+    m = re.search(r'href="([^"]+\.xlsx)"[^>]*>(?:\s*<[^>]+>)*\s*旅行業者等に対する行政処分情報', page)
+    if not m:
+        raise RuntimeError("観光庁: 行政処分情報のExcelへのリンクが見つかりません(ページの形式が変わった可能性)")
+    url = "https://www.mlit.go.jp" + m.group(1) if m.group(1).startswith("/") else m.group(1)
+    sleep(delay)
+    r = session.get(url, timeout=60)
+    r.raise_for_status()
+    got = parse_travel(read_xlsx_rows(r.content), url)
+    log(f"観光庁 旅行業者等: {len(got)} 件")
+    return got
+
+
+def fetch_mlit_all(session, delay: float = 1.5, sleep=time.sleep, log=print) -> list[dict]:
+    """国土交通省・観光庁の処分情報をまとめて集める(ネガティブ情報等検索サイトの18分野 + バス・タクシー・トラック + 旅行業者)。"""
+    return fetch_mlit(session, delay, sleep, log) + fetch_mlit_jidosha(session, delay, sleep, log) + fetch_mlit_travel(session, delay, sleep, log)
+
+
+SOURCES = {"caa-enforcement": fetch_caa_enforcement, "fsa": fetch_fsa, "ppc": fetch_ppc, "ccj": fetch_ccj, "mlit": fetch_mlit_all}
 # gov-fetch で情報源を指定しないとき(毎週)に集めるもの。mlit は件数が多く(約4,000件・数百ページ)時間がかかるので、月1回の mlit.yml で別に集める
 DEFAULT_SOURCES = ("caa-enforcement", "fsa", "ppc", "ccj")

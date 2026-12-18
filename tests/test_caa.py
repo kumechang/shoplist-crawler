@@ -147,3 +147,15 @@ def test_parse_mlit_page():
     r = rows[0]
     assert (r["事業者名"], r["所在地"], r["処分内容"], r["処分日"], r["処分行政庁"]) == ("株式会社八咲不動産", "愛知県名古屋市", "業務停止", "2026-12-01", "愛知県")
     assert "法人番号 180001152407" in r["違反行為"] and r["詳細URL"].endswith("no=266")
+
+
+def test_parse_jidosha_corporations_only():
+    from shoplist_crawler import gov
+    page = ('<table><tbody>'
+            '<tr><td class="textCenter"><a href="details.cgi?row=5">詳細</a></td><td>令和3年11月1日</td><td>株式会社玄海タクシー（法人番号７３００００１００７６５１）代表者楠田愁一郎</td><td>佐賀県東松浦郡玄海町</td><td class="textRight">0</td><td class="textRight">3 </td></tr>'
+            '<tr><td class="textCenter"><a href="details.cgi?row=36">詳細</a></td><td>令和3年11月9日</td><td>太田耕一</td><td>東京都足立区</td><td class="textRight">5</td><td class="textRight">5 </td></tr>'
+            '</tbody></table>')
+    rows = gov.parse_jidosha(page, "タクシー")
+    assert [(r["事業者名"], r["所在地"], r["処分日"]) for r in rows] == [("株式会社玄海タクシー", "佐賀県東松浦郡玄海町", "2021-11-01")]
+    assert "7300001007651" in rows[0]["違反行為"] and "代表者" not in rows[0]["違反行為"]
+    assert gov._wareki("R8.7.8") == "2026-07-08" and gov._excel_date("46209") == "2026-07-06"
