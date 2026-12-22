@@ -973,6 +973,47 @@ def _company_rows(conn, site: str):
             yield row["会社名（商号）"], row["住所"]
 
 
+def _gbiz_sources(args, conn):
+    """--from DB:サイト の各DBから、会社(キー → [会社名, 住所, モールの集合])を集める。"""
+    sources = []
+    for spec in args.source or []:
+        path, _, site = spec.rpartition(":")
+        if not path or not os.path.exists(path):
+            print(f"注意: {spec} のDBが無いので飛ばします", file=sys.stderr)
+            continue
+        sources.append((db.connect(path), site))
+    if not args.source:
+        sources = [(conn, args.site)]
+    companies: dict[str, list] = {}
+    for c, site in sources:
+        for name, addr in _company_rows(c, site):
+            key = gbiz.cache_key(name, addr)
+            if not key.endswith("|"):
+                companies.setdefault(key, [name, addr, set()])[2].add(site)
+    return companies
+
+
+def cmd_gbiz_match(args) -> int:
+    """gBizINFO の一括ダウンロード(基本情報の全件CSV)を読み、取得済みの店舗の会社名と照合して --db に保存する(APIは使わない)。
+    社名(正規化)と都道府県が一致する現存の法人が1件(複数なら市区町村まで一致して1件)のときだけ採用する。"""
+    conn = db.connect(args.db)
+    companies = _gbiz_sources(args, conn)
+    print(f"照合する会社 {len(companies)} 社")
+    wanted = set(companies)
+    t0 = time.monotonic()
+    cands = gbiz.collect_candidates(gbiz.read_bulk(args.bulk), wanted)
+    print(f"全件を読みました({time.monotonic() - t0:.0f}秒)。名前と都道府県が一致する法人がある会社 {len(cands)} 社")
+    counts = {"ok": 0, "none": 0, "ambiguous": 0}
+    for key, (name, addr, sites) in companies.items():
+        hits = cands.get(key) or []
+        hit = gbiz.resolve(hits, addr) if hits else None
+        res = gbiz.bulk_result(hit) if hit else {"status": "none"}
+        counts["ok" if hit else ("ambiguous" if hits else "none")] += 1
+        gbiz.save(conn, key, res, name, addr, "・".join(sorted(sites)))
+    print(f"一致 {counts['ok']} / 一致なし {counts['none']} / 同名が複数で決められない {counts['ambiguous']}")
+    return 0
+
+
 def cmd_gbiz_enrich(args) -> int:
     """取得済みの店舗の会社名を gBizINFO で引き、法人番号・従業員数・ホームページ・業種を --db に保存する(トークンは環境変数 GBIZINFO_API_TOKEN)。
     --from DB:サイト を付けると、そのDB(別のモールのDB)から会社を読み、結果は --db(法人情報だけのDB)に保存する。"""
@@ -1238,6 +1279,12 @@ def build_parser() -> argparse.ArgumentParser:
     rk.add_argument("--recrawl-days", type=float, default=30, help="確認してからこの日数が経ったジャンルは、やり直す (default: 30, 0=やり直さない)")
     rk.add_argument("--done-file", help="すべてのジャンルの確認が終わったときだけ、このファイルを作る")
     rk.set_defaults(func=cmd_rakuten_discover)
+
+    gm = sub.add_parser("gbiz-match", help="gBizINFO の一括ダウンロード(基本情報の全件CSV)と、取得済みの会社名を照合して保存する")
+    gm.add_argument("--bulk", required=True, help="一括ダウンロードの基本情報(Kihonjoho_UTF-8.csv またはそのZIP)")
+    gm.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="rakuten")
+    gm.add_argument("--from", dest="source", action="append", metavar="DB:サイト", help="別のモールのDBから会社を読む(例: shops.db:yahoo)。複数指定できる。結果は --db に保存")
+    gm.set_defaults(func=cmd_gbiz_match)
 
     ge = sub.add_parser("gbiz-enrich", help="会社名から gBizINFO で法人番号・従業員数などを引いて、DBに保存する(要 GBIZINFO_API_TOKEN)")
     ge.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="rakuten", help="対象のモール (default: rakuten)")

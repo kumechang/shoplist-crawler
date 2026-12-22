@@ -58,6 +58,9 @@ CREATE TABLE IF NOT EXISTS gbiz_cache (
     employee_number  TEXT,
     company_url      TEXT,
     industry         TEXT,
+    capital          TEXT,
+    founded          TEXT,
+    representative   TEXT,
     fetched_at       TEXT NOT NULL
 );
 
@@ -106,6 +109,10 @@ def connect(path: str) -> sqlite3.Connection:
     for col in ("closed_at", "last_changed_at"):
         if col not in cols:
             conn.execute(f"ALTER TABLE sellers ADD COLUMN {col} TEXT")
+    gcols = {r[1] for r in conn.execute("PRAGMA table_info(gbiz_cache)")}
+    for col in ("capital", "founded", "representative"):
+        if col not in gcols:
+            conn.execute(f"ALTER TABLE gbiz_cache ADD COLUMN {col} TEXT")
     conn.commit()
     return conn
 

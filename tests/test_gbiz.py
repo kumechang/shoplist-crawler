@@ -109,3 +109,43 @@ def test_enrich_from_other_dbs_and_company_csv(tmp_path, monkeypatch):
     rows = list(csv.DictReader(open(out, encoding="utf-8-sig")))
     assert len(rows) == 1 and rows[0]["載っているモール"] == "aupay・rakuten" and rows[0]["従業員数"] == "7"
     assert rows[0]["法人番号"] == "1010001000000"
+
+
+BULK_HEAD = ["法人番号", "商号または名称", "登記記録の閉鎖等年月日", "都道府県", "市区町村（郡）", "番地以下", "代表者名称", "資本金", "従業員数", "WebサイトURL", "事業種目", "設立年月日"]
+
+
+def write_bulk(path, rows):
+    import zipfile, io
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(BULK_HEAD)
+    w.writerows(rows)
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("Kihonjoho_UTF-8.csv", "\ufeff" + buf.getvalue())
+
+
+def test_bulk_match_unique_closed_and_ambiguous(tmp_path, monkeypatch):
+    gdb, zp = str(tmp_path / "g.db"), str(tmp_path / "k.zip")
+    seller = rakuten.parse_info(rakuten.decode(Resp(body=info_page(JP))))  # 株式会社アルマード 東京都中央区
+    other = rakuten.parse_info(rakuten.decode(Resp(body=info_page(
+        ["有限会社テスト", "〒150-0001 東京都渋谷区神宮前1-1", "TEL:03-1111-2222"]))))
+    p = str(tmp_path / "s.db")
+    c = db.connect(p)
+    db.add_ids(c, [("a", ""), ("b", "")])
+    db.save_result(c, "a", "ok", seller, "")
+    db.save_result(c, "b", "ok", other, "")
+    write_bulk(zp, [
+        ["1010001000000", "株式会社アルマード", "", "東京都", "中央区", "日本橋室町4-6-2", "保科 史朗", "10000000", "120", "https://example.co.jp", "化粧品", "1990-01-01"],
+        ["9999999999999", "株式会社アルマード", "2020-01-01", "東京都", "中央区", "日本橋1-1", "", "", "", "", "", ""],  # 閉鎖済みは除く
+        ["2020001000000", "有限会社テスト", "", "東京都", "渋谷区", "神宮前1-1", "", "", "", "", "", ""],
+        ["2020001000001", "有限会社テスト", "", "東京都", "新宿区", "西新宿1-1", "", "", "", "", "", ""],  # 同名が別の区にもある → 区で絞る
+    ])
+    assert cli.main(["--db", gdb, "gbiz-match", "--bulk", zp, "--from", p + ":rakuten"]) == 0
+    conn = db.connect(gdb)
+    got = {r[0]: r[1:] for r in conn.execute("SELECT name, corporate_number, employee_number, company_url, representative FROM gbiz_cache WHERE status='ok'")}
+    assert got["株式会社アルマード"] == ("1010001000000", "120", "https://example.co.jp", "保科 史朗")
+    assert got["有限会社テスト"][0] == "2020001000000"  # 渋谷区の1社に決まる
+    # 市区町村でも決められない場合は採用しない
+    write_bulk(zp, [["1", "株式会社アルマード", "", "東京都", "港区", "", "", "", "", "", "", ""], ["2", "株式会社アルマード", "", "東京都", "千代田区", "", "", "", "", "", "", ""]])
+    assert cli.main(["--db", gdb, "gbiz-match", "--bulk", zp, "--from", p + ":rakuten"]) == 0
+    assert conn.execute("SELECT status FROM gbiz_cache WHERE name='株式会社アルマード'").fetchone()[0] == "none"

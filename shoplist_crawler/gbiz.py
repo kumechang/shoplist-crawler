@@ -20,7 +20,7 @@ from .http import get_with_retry
 BASE = "https://api.info.gbiz.go.jp/hojin/v2/hojin"
 TOKEN_ENV = "GBIZINFO_API_TOKEN"
 DEFAULT_DELAY = 1.0
-COLUMNS = ("法人番号", "従業員数", "企業ホームページ", "業種")
+COLUMNS = ("法人番号", "従業員数", "企業ホームページ", "業種", "資本金", "設立年月日", "代表者（登記）")
 _PREF = re.compile(r"^(北海道|京都府|大阪府|東京都|.{2,3}県)")
 
 
@@ -85,21 +85,22 @@ def lookup(session: requests.Session, name: str, addr: str) -> dict:
             "company_url": str(detail.get("company_url") or hit.get("company_url") or ""), "industry": _industry(detail) or _industry(hit)}
 
 
+_DB_COLS = "corporate_number, employee_number, company_url, industry, capital, founded, representative"
+_RES_KEYS = ("corporate_number", "employee_number", "company_url", "industry", "capital", "founded", "representative")
+
+
 def save(conn, key: str, res: dict, name: str = "", addr: str = "", sites: str = "") -> None:
     conn.execute(
-        "INSERT OR REPLACE INTO gbiz_cache(key, name, addr, sites, status, corporate_number, employee_number, company_url, industry, fetched_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,?)",
-        (key, name, addr, sites, res["status"], res.get("corporate_number", ""), res.get("employee_number", ""), res.get("company_url", ""),
-         res.get("industry", ""), datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        f"INSERT OR REPLACE INTO gbiz_cache(key, name, addr, sites, status, {_DB_COLS}, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (key, name, addr, sites, res["status"], *(res.get(k, "") for k in _RES_KEYS), datetime.now(timezone.utc).isoformat(timespec="seconds")))
     conn.commit()
 
 
 def enrich_rows(rows, conn):
-    """CSVの行に 法人番号・従業員数・企業ホームページ・業種 を足す(DBのキャッシュにあるものだけ)。"""
-    cache = {r[0]: r[1:] for r in conn.execute(
-        "SELECT key, corporate_number, employee_number, company_url, industry FROM gbiz_cache WHERE status='ok'")}
+    """CSVの行に gBizINFO の列(COLUMNS)を足す(DBのキャッシュにあるものだけ)。"""
+    cache = {r[0]: r[1:] for r in conn.execute(f"SELECT key, {_DB_COLS} FROM gbiz_cache WHERE status='ok'")}
     for row in rows:
-        vals = cache.get(cache_key(row.get("会社名（商号）", ""), row.get("住所", ""))) or ("", "", "", "")
+        vals = cache.get(cache_key(row.get("会社名（商号）", ""), row.get("住所", ""))) or ("",) * len(COLUMNS)
         yield {**row, **dict(zip(COLUMNS, vals))}
 
 
@@ -108,7 +109,57 @@ COMPANY_FIELDS = ("会社名（商号）", "住所", "載っているモール")
 
 def company_rows(conn):
     """照会して法人が見つかった会社を、1社1行で返す(会社名・住所は店舗ページに書かれたもの)。"""
-    for name, addr, sites, num, emp, url, ind in conn.execute(
-            "SELECT name, addr, sites, corporate_number, employee_number, company_url, industry FROM gbiz_cache "
-            "WHERE status='ok' ORDER BY corporate_number"):
-        yield dict(zip(COMPANY_FIELDS, (name, addr, sites, num, emp, url, ind)))
+    for name, addr, sites, *vals in conn.execute(
+            f"SELECT name, addr, sites, {_DB_COLS} FROM gbiz_cache WHERE status='ok' ORDER BY corporate_number"):
+        yield dict(zip(COMPANY_FIELDS, (name, addr, sites, *vals)))
+
+
+# ---- 一括ダウンロード(基本情報の全件CSV)をローカルで照合する ----
+
+def read_bulk(path: str):
+    """基本情報CSV(またはそのZIP)を1行ずつ読む。列名は「法人番号」「商号または名称」「都道府県」など。"""
+    import csv
+    import io
+    import zipfile
+    csv.field_size_limit(10**8)
+    if path.lower().endswith(".zip"):
+        with zipfile.ZipFile(path) as z:
+            name = next(n for n in z.namelist() if n.lower().endswith(".csv"))
+            with z.open(name) as f:
+                yield from csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig", newline=""))
+    else:
+        with open(path, encoding="utf-8-sig", newline="") as f:
+            yield from csv.DictReader(f)
+
+
+def bulk_addr(row: dict) -> str:
+    return (row.get("都道府県") or "") + (row.get("市区町村（郡）") or "") + (row.get("番地以下") or "")
+
+
+def bulk_result(row: dict) -> dict:
+    return {"status": "ok", "corporate_number": row.get("法人番号", ""), "employee_number": (row.get("従業員数") or "").strip(),
+            "company_url": (row.get("WebサイトURL") or "").strip(), "industry": (row.get("事業種目") or "").strip(),
+            "capital": (row.get("資本金") or "").strip(), "founded": (row.get("設立年月日") or "").strip(),
+            "representative": (row.get("代表者名称") or "").strip()}
+
+
+def collect_candidates(rows, wanted: set[str]) -> dict[str, list[dict]]:
+    """全件の中から、照合したい会社(キー=正規化した社名|都道府県)と同じものだけを集める。閉鎖した法人は除く。"""
+    out: dict[str, list[dict]] = {}
+    for row in rows:
+        if (row.get("登記記録の閉鎖等年月日") or "").strip():
+            continue
+        key = f"{normalize_name(row.get('商号または名称') or '')}|{(row.get('都道府県') or '').strip()}"
+        if key in wanted:
+            out.setdefault(key, []).append(row)
+    return out
+
+
+def resolve(cands: list[dict], addr: str) -> dict | None:
+    """候補が1件ならそれ。複数なら、店舗の住所の市区町村まで一致するものがちょうど1件のときだけ。"""
+    if len(cands) == 1:
+        return cands[0]
+    from .caa import addr_key
+    want = addr_key(addr)
+    hits = [c for c in cands if want and addr_key(bulk_addr(c)) == want]
+    return hits[0] if len(hits) == 1 else None
