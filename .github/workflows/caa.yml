@@ -103,10 +103,11 @@ jobs:
                 --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
             done
           done
-          # 店舗CSV(11列+「処分歴」列)も、最新の執行事例で作り直して上げる(各モールの収集が止まっていても、処分歴の更新が反映される)
+          aws s3 cp "s3://${S3_BUCKET}/${prefix}/gbiz/gbiz_companies_latest.csv" gbiz_companies.csv --only-show-errors 2>/dev/null || true
+          # 店舗CSV(11列+「処分歴」列+gBizINFOの法人情報の列)も、最新の執行事例で作り直して上げる(各モールの収集が止まっていても、処分歴の更新が反映される)
           for pair in "yahoo:shops.db:shops.csv:yahoo" "colorme:colorme.db:colorme.csv:colorme" "shopify:shopify.db:shopify.csv:shopify"; do
             IFS=: read -r site dbf csvf dir <<<"$pair"
-            shoplist --db "$dbf" export --site "$site" --caa caa_actions.csv --caa gov_actions.csv $([ -f mlit_actions.csv ] && echo "--caa mlit_actions.csv") --out "$csvf"
+            shoplist --db "$dbf" export --site "$site" --caa caa_actions.csv --caa gov_actions.csv $([ -f mlit_actions.csv ] && echo "--caa mlit_actions.csv") $([ -f gbiz_companies.csv ] && echo "--gbiz-csv gbiz_companies.csv") --out "$csvf"
             for name in "${site}_${day}.csv" "${site}_latest.csv"; do
               aws s3 cp "$csvf" "s3://${S3_BUCKET}/${prefix}/${dir}/${name}" \
                 --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors

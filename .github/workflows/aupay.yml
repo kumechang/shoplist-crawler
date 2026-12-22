@@ -177,6 +177,7 @@ jobs:
         run: |
           prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
           day=$(date -u +%Y%m%d)
+          scripts/flag_csv.sh aupay aupay.db aupay.csv
           for name in "aupay_${day}.csv" "aupay_latest.csv"; do
             aws s3 cp aupay.csv "s3://${S3_BUCKET}/${prefix}/aupay/${name}" \
               --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors

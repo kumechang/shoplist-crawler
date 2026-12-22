@@ -2,7 +2,7 @@ name: gbiz
 
 # 取得済みの店舗(Yahoo・Color Me・Shopify・au PAY・ANA Mall・楽天)の会社名を、gBizINFO の一括ダウンロード(基本情報の全件CSV。約590万法人)と照合する。
 # APIを1社ずつ呼ばず、全件を取って Actions 上で照合する。社名(正規化)と都道府県が一致する現存の法人が1件(複数なら市区町村まで一致して1件)のときだけ採用し、
-# 法人番号・従業員数・ホームページ・業種・資本金・設立年月日・代表者(登記)を足す。1社1行のCSVを S3 の gbiz/ に上げる。
+# 法人番号・従業員数・ホームページ・業種・資本金・設立年月日・代表者(登記)を足し、さらに他の情報種別(財務・職場・事業所・届出認定・表彰・補助金・調達・特許)を法人番号で結び付けて足す。1社1行のCSVを S3 の gbiz/ に上げる。
 # アクセストークンは GitHub の Secret GBIZINFO_API_TOKEN。毎回、全件を取り直して照合し直す(月次)。
 on:
   schedule:
@@ -21,7 +21,7 @@ concurrency:
 jobs:
   gbiz:
     runs-on: ubuntu-latest
-    timeout-minutes: 355
+    timeout-minutes: 240
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -60,21 +60,15 @@ jobs:
         env: { WORKFLOW_FILE: rakuten.yml, ARTIFACT_NAME: rakuten-data, ENC_FILE: rakuten.db.enc, DB_FILE: rakuten.db }
         run: scripts/restore_db.sh
 
-      - name: Download gBizINFO bulk data (基本情報)
-        run: |
-          echo "::add-mask::$GBIZINFO_API_TOKEN"
-          UA="shoplist-crawler/0.1 (personal use)"
-          curl -s -A "$UA" -c jar.txt -o /dev/null https://info.gbiz.go.jp/hojin/DownloadTop
-          code=$(curl -s -A "$UA" -b jar.txt -c jar.txt -o kihonjoho.zip -w "%{http_code}" -X POST https://info.gbiz.go.jp/hojin/Download \
-            --data-urlencode "downfile=Kihonjoho" --data-urlencode "meta=" --data-urlencode "downenc=UTF-8" \
-            --data-urlencode "downtype=zip" --data-urlencode "isZip=on" --data-urlencode "apiToken=$GBIZINFO_API_TOKEN")
-          echo "HTTP $code / $(stat -c %s kihonjoho.zip) bytes"
-          unzip -tq kihonjoho.zip >/dev/null || { echo "::error::ZIPを取得できませんでした(トークン・メンテナンス・仕様変更の可能性)"; exit 1; }
+      - name: Download gBizINFO bulk data (基本情報と、ほかの情報種別)
+        run: scripts/gbiz_download.sh Kihonjoho Zaimujoho Shokubajoho Jigyousyojoho TodokedeNinteijoho Hyoshojoho Hojokinjoho Chotatsujoho Tokkyojoho
 
       - name: Match companies against the bulk data
-        timeout-minutes: 120
+        timeout-minutes: 150
         run: |
-          shoplist --db gbiz.db gbiz-match --bulk kihonjoho.zip \
+          extra=""
+          for k in Zaimujoho Shokubajoho Jigyousyojoho TodokedeNinteijoho Hyoshojoho Hojokinjoho Chotatsujoho Tokkyojoho; do extra="$extra --extra $k=$k.zip"; done
+          shoplist --db gbiz.db gbiz-match --bulk Kihonjoho.zip $extra \
             --from shops.db:yahoo --from colorme.db:colorme --from shopify.db:shopify --from aupay.db:aupay --from anamall.db:anamall --from rakuten.db:rakuten
 
       - name: Export, encrypt

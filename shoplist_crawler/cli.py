@@ -995,20 +995,34 @@ def _gbiz_sources(args, conn):
 
 def cmd_gbiz_match(args) -> int:
     """gBizINFO の一括ダウンロード(基本情報の全件CSV)を読み、取得済みの店舗の会社名と照合して --db に保存する(APIは使わない)。
-    社名(正規化)と都道府県が一致する現存の法人が1件(複数なら市区町村まで一致して1件)のときだけ採用する。"""
+    社名(正規化)と都道府県が一致する現存の法人が1件(複数なら市区町村まで一致して1件)のときだけ採用する。
+    --extra 種別=ファイル で、財務・職場・事業所などの全件も読み、法人番号で結び付けて会社ごとにまとめる。"""
     conn = db.connect(args.db)
     companies = _gbiz_sources(args, conn)
     print(f"照合する会社 {len(companies)} 社")
-    wanted = set(companies)
     t0 = time.monotonic()
-    cands = gbiz.collect_candidates(gbiz.read_bulk(args.bulk), wanted)
+    cands = gbiz.collect_candidates(gbiz.read_bulk(args.bulk), set(companies))
     print(f"全件を読みました({time.monotonic() - t0:.0f}秒)。名前と都道府県が一致する法人がある会社 {len(cands)} 社")
+    matched: dict[str, dict] = {}
     counts = {"ok": 0, "none": 0, "ambiguous": 0}
     for key, (name, addr, sites) in companies.items():
         hits = cands.get(key) or []
         hit = gbiz.resolve(hits, addr) if hits else None
-        res = gbiz.bulk_result(hit) if hit else {"status": "none"}
         counts["ok" if hit else ("ambiguous" if hits else "none")] += 1
+        matched[key] = gbiz.bulk_result(hit) if hit else {"status": "none"}
+    numbers = {r["corporate_number"] for r in matched.values() if r["status"] == "ok"}
+    extras: dict[str, dict] = {}
+    for spec in args.extra or []:
+        kind, _, path = spec.partition("=")
+        t0 = time.monotonic()
+        got = gbiz.collect_extra(kind, gbiz.read_bulk(path), numbers)
+        for n, d in got.items():
+            extras.setdefault(n, {}).update(d)
+        print(f"{kind}: {sum(1 for d in got.values() if d)} 社に項目あり({time.monotonic() - t0:.0f}秒)", flush=True)
+    for key, (name, addr, sites) in companies.items():
+        res = matched[key]
+        if res["status"] == "ok":
+            res["extra"] = extras.get(res["corporate_number"], {})
         gbiz.save(conn, key, res, name, addr, "・".join(sorted(sites)))
     print(f"一致 {counts['ok']} / 一致なし {counts['none']} / 同名が複数で決められない {counts['ambiguous']}")
     return 0
@@ -1088,11 +1102,15 @@ def cmd_gbiz_export(args) -> int:
 def cmd_export(args) -> int:
     conn = db.connect(args.db)
     decorate, extra = None, ()
-    if args.gbiz:
+    if args.gbiz_csv or args.gbiz:
         if args.format != "sample":
             print("エラー: --gbiz は --format sample のときだけ使えます", file=sys.stderr)
             return 1
-        decorate, extra = (lambda rows: gbiz.enrich_rows(rows, conn)), tuple(gbiz.COLUMNS)
+        if args.gbiz_csv:
+            decorate = lambda rows: gbiz.enrich_rows_from_csv(rows, args.gbiz_csv)
+        else:
+            decorate = lambda rows: gbiz.enrich_rows(rows, conn)
+        extra = tuple(gbiz.COLUMNS)
     if args.caa:
         if args.format != "sample":
             print("エラー: --caa は --format sample のときだけ使えます", file=sys.stderr)
@@ -1284,6 +1302,7 @@ def build_parser() -> argparse.ArgumentParser:
     gm.add_argument("--bulk", required=True, help="一括ダウンロードの基本情報(Kihonjoho_UTF-8.csv またはそのZIP)")
     gm.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="rakuten")
     gm.add_argument("--from", dest="source", action="append", metavar="DB:サイト", help="別のモールのDBから会社を読む(例: shops.db:yahoo)。複数指定できる。結果は --db に保存")
+    gm.add_argument("--extra", action="append", metavar="種別=ファイル", help="ほかの情報種別の全件(例: Zaimujoho=Zaimujoho.zip)。法人番号で結び付ける。複数指定できる")
     gm.set_defaults(func=cmd_gbiz_match)
 
     ge = sub.add_parser("gbiz-enrich", help="会社名から gBizINFO で法人番号・従業員数などを引いて、DBに保存する(要 GBIZINFO_API_TOKEN)")
@@ -1445,6 +1464,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="sample=指定の列(店舗×カテゴリーごとに1行) / full=全項目(1店舗1行)")
     e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="yahoo", help="CSVを作るモール (default: yahoo)")
     e.add_argument("--include-closed", action="store_true", help="閉店・削除を検出した店舗(最後に取れた内容)も出力に含める")
+    e.add_argument("--gbiz-csv", metavar="CSV", help="gbiz-export で作った1社1行のCSV(S3の gbiz/gbiz_companies_latest.csv)から、法人情報の列を足す")
     e.add_argument("--gbiz", action="store_true", help="gbiz-enrich で DB に保存した法人情報(法人番号・従業員数・企業ホームページ・業種)の列を足す")
     e.add_argument("--caa", metavar="CSV", action="append", help="caa-fetch / gov-fetch で作った処分の一覧CSV(複数指定できる)。指定すると、会社名が一致した店舗に「処分歴」「処分歴の根拠法令」列を足す")
     e.set_defaults(func=cmd_export)

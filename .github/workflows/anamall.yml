@@ -135,6 +135,7 @@ jobs:
         run: |
           prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
           day=$(date -u +%Y%m%d)
+          scripts/flag_csv.sh anamall anamall.db anamall.csv
           for name in "anamall_${day}.csv" "anamall_latest.csv"; do
             aws s3 cp anamall.csv "s3://${S3_BUCKET}/${prefix}/anamall/${name}" \
               --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors

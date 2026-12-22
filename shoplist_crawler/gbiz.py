@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import unicodedata
@@ -20,7 +21,13 @@ from .http import get_with_retry
 BASE = "https://api.info.gbiz.go.jp/hojin/v2/hojin"
 TOKEN_ENV = "GBIZINFO_API_TOKEN"
 DEFAULT_DELAY = 1.0
-COLUMNS = ("法人番号", "従業員数", "企業ホームページ", "業種", "資本金", "設立年月日", "代表者（登記）")
+BASE_COLUMNS = ("法人番号", "従業員数", "企業ホームページ", "業種", "資本金", "設立年月日", "代表者（登記）")
+# 基本情報のほかの情報種別(法人番号で結び付けて、会社ごとにまとめる)
+EXTRA_COLUMNS = ("財務_事業年度", "売上高", "経常利益", "当期純利益", "純資産額", "総資産額", "従業員数（財務情報）",
+                 "平均年齢", "月平均所定外労働時間", "女性労働者の割合", "平均継続勤務年数",
+                 "社会保険被保険者数", "事業所数", "届出・認定", "表彰", "補助金件数", "補助金合計額", "調達件数", "調達合計額",
+                 "特許件数", "意匠件数", "商標件数")
+COLUMNS = BASE_COLUMNS + EXTRA_COLUMNS
 _PREF = re.compile(r"^(北海道|京都府|大阪府|東京都|.{2,3}県)")
 
 
@@ -90,18 +97,39 @@ _RES_KEYS = ("corporate_number", "employee_number", "company_url", "industry", "
 
 
 def save(conn, key: str, res: dict, name: str = "", addr: str = "", sites: str = "") -> None:
+    extra = json.dumps(res.get("extra") or {}, ensure_ascii=False)
     conn.execute(
-        f"INSERT OR REPLACE INTO gbiz_cache(key, name, addr, sites, status, {_DB_COLS}, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (key, name, addr, sites, res["status"], *(res.get(k, "") for k in _RES_KEYS), datetime.now(timezone.utc).isoformat(timespec="seconds")))
+        f"INSERT OR REPLACE INTO gbiz_cache(key, name, addr, sites, status, {_DB_COLS}, extra, fetched_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (key, name, addr, sites, res["status"], *(res.get(k, "") for k in _RES_KEYS), extra,
+         datetime.now(timezone.utc).isoformat(timespec="seconds")))
     conn.commit()
+
+
+def _values(base: tuple, extra_json: str | None) -> tuple:
+    ex = json.loads(extra_json) if extra_json else {}
+    return tuple(base) + tuple(str(ex.get(c, "")) for c in EXTRA_COLUMNS)
 
 
 def enrich_rows(rows, conn):
     """CSVの行に gBizINFO の列(COLUMNS)を足す(DBのキャッシュにあるものだけ)。"""
-    cache = {r[0]: r[1:] for r in conn.execute(f"SELECT key, {_DB_COLS} FROM gbiz_cache WHERE status='ok'")}
+    cache = {r[0]: _values(r[1:-1], r[-1]) for r in conn.execute(f"SELECT key, {_DB_COLS}, extra FROM gbiz_cache WHERE status='ok'")}
+    yield from _enrich(rows, cache)
+
+
+def _enrich(rows, cache: dict):
     for row in rows:
         vals = cache.get(cache_key(row.get("会社名（商号）", ""), row.get("住所", ""))) or ("",) * len(COLUMNS)
         yield {**row, **dict(zip(COLUMNS, vals))}
+
+
+def enrich_rows_from_csv(rows, path: str):
+    """CSVの行に gBizINFO の列を足す。gbiz-export で作った1社1行のCSV(S3の gbiz/gbiz_companies_latest.csv)から引く。"""
+    import csv
+    cache = {}
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        for r in csv.DictReader(f):
+            cache[cache_key(r.get("会社名（商号）", ""), r.get("住所", ""))] = tuple(r.get(c, "") for c in COLUMNS)
+    yield from _enrich(rows, cache)
 
 
 COMPANY_FIELDS = ("会社名（商号）", "住所", "載っているモール") + COLUMNS
@@ -109,9 +137,9 @@ COMPANY_FIELDS = ("会社名（商号）", "住所", "載っているモール")
 
 def company_rows(conn):
     """照会して法人が見つかった会社を、1社1行で返す(会社名・住所は店舗ページに書かれたもの)。"""
-    for name, addr, sites, *vals in conn.execute(
-            f"SELECT name, addr, sites, {_DB_COLS} FROM gbiz_cache WHERE status='ok' ORDER BY corporate_number"):
-        yield dict(zip(COMPANY_FIELDS, (name, addr, sites, *vals)))
+    for name, addr, sites, *vals, extra in conn.execute(
+            f"SELECT name, addr, sites, {_DB_COLS}, extra FROM gbiz_cache WHERE status='ok' ORDER BY corporate_number"):
+        yield dict(zip(COMPANY_FIELDS, (name, addr, sites, *_values(tuple(vals), extra))))
 
 
 # ---- 一括ダウンロード(基本情報の全件CSV)をローカルで照合する ----
@@ -163,3 +191,70 @@ def resolve(cands: list[dict], addr: str) -> dict | None:
     want = addr_key(addr)
     hits = [c for c in cands if want and addr_key(bulk_addr(c)) == want]
     return hits[0] if len(hits) == 1 else None
+
+
+# ---- 他の情報種別(法人番号で結び付ける) ----
+
+def _int(text) -> int | None:
+    t = re.sub(r"[,\s円]", "", str(text or ""))
+    return int(t) if re.fullmatch(r"-?\d+", t) else None
+
+
+def _val_unit(row: dict, col: str) -> str:
+    """「売上高」+「売上高（単位)」のように、値と単位が別の列に入っているものを「値 単位」にまとめる。"""
+    v = (row.get(col) or "").strip()
+    if not v:
+        return ""
+    unit = next(((row.get(col + u) or "").strip() for u in ("（単位）", "(単位)", "（単位)", "（単位)") if row.get(col + u)), "")
+    return f"{v}{unit}"
+
+
+def _first(row: dict, cols) -> str:
+    return next((v for v in (_val_unit(row, c) for c in cols) if v), "")
+
+
+def collect_extra(kind: str, rows, numbers: set[str]) -> dict[str, dict]:
+    """情報種別(Zaimujoho など)の全件から、numbers(法人番号)の会社ぶんだけを、会社ごとの項目にまとめる。"""
+    out: dict[str, dict] = {}
+    best: dict[str, str] = {}
+    names: dict[str, list[str]] = {}
+    for r in rows:
+        n = (r.get("法人番号") or "").strip()
+        if n not in numbers:
+            continue
+        d = out.setdefault(n, {})
+        if kind == "Zaimujoho":  # 事業年度が最新の1行
+            year = r.get("事業年度") or ""
+            if n in best and year < best[n]:
+                continue
+            best[n] = year
+            d.update({"財務_事業年度": year, "売上高": _first(r, ("売上高", "営業収益", "営業収入", "営業総収入", "経常収益")),
+                      "経常利益": _val_unit(r, "経常利益又は経常損失（△）"), "当期純利益": _val_unit(r, "当期純利益又は当期純損失（△）"),
+                      "純資産額": _val_unit(r, "純資産額"), "総資産額": _val_unit(r, "総資産額"),
+                      "従業員数（財務情報）": (r.get("従業員数") or "").strip()})
+        elif kind == "Shokubajoho":
+            d.update({"平均年齢": (r.get("従業員の平均年齢") or "").strip(), "月平均所定外労働時間": (r.get("月平均所定外労働時間") or "").strip(),
+                      "女性労働者の割合": (r.get("労働者に占める女性労働者の割合") or "").strip(),
+                      "平均継続勤務年数": (r.get("正社員の平均継続勤務年数") or "").strip()})
+        elif kind == "Jigyousyojoho":  # 全喪(事業所を閉じた)ものは除く。被保険者数(社会保険)の合計を、従業員数の目安にする
+            if (r.get("全喪年月日") or "").strip():
+                continue
+            d["事業所数"] = d.get("事業所数", 0) + 1
+            d["社会保険被保険者数"] = d.get("社会保険被保険者数", 0) + (_int(r.get("被保険者数")) or 0)
+        elif kind in ("TodokedeNinteijoho", "Hyoshojoho"):
+            lst = names.setdefault(n + kind, [])
+            nm = (r.get("名称") or "").strip()
+            if nm and nm not in lst:
+                lst.append(nm)
+            d["届出・認定" if kind == "TodokedeNinteijoho" else "表彰"] = "・".join(lst[:5]) + (f"(ほか{len(lst) - 5}件)" if len(lst) > 5 else "")
+        elif kind == "Hojokinjoho":
+            d["補助金件数"] = d.get("補助金件数", 0) + 1
+            d["補助金合計額"] = d.get("補助金合計額", 0) + (_int(r.get("金額")) or 0)
+        elif kind == "Chotatsujoho":
+            d["調達件数"] = d.get("調達件数", 0) + 1
+            d["調達合計額"] = d.get("調達合計額", 0) + (_int(r.get("落札価格")) or 0)
+        elif kind == "Tokkyojoho":
+            col = {"特許": "特許件数", "意匠": "意匠件数", "商標": "商標件数"}.get((r.get("特許/意匠/商標") or "").strip())
+            if col:
+                d[col] = d.get(col, 0) + 1
+    return out

@@ -149,3 +149,42 @@ def test_bulk_match_unique_closed_and_ambiguous(tmp_path, monkeypatch):
     write_bulk(zp, [["1", "株式会社アルマード", "", "東京都", "港区", "", "", "", "", "", "", ""], ["2", "株式会社アルマード", "", "東京都", "千代田区", "", "", "", "", "", "", ""]])
     assert cli.main(["--db", gdb, "gbiz-match", "--bulk", zp, "--from", p + ":rakuten"]) == 0
     assert conn.execute("SELECT status FROM gbiz_cache WHERE name='株式会社アルマード'").fetchone()[0] == "none"
+
+
+def test_collect_extra_per_kind():
+    nums = {"1"}
+    z = gbiz.collect_extra("Zaimujoho", [
+        {"法人番号": "1", "事業年度": "2022-03-31", "売上高": "100", "売上高（単位)": "百万円", "従業員数": "50"},
+        {"法人番号": "1", "事業年度": "2023-03-31", "売上高": "200", "売上高（単位)": "百万円", "当期純利益又は当期純損失（△）": "5",
+         "当期純利益又は当期純損失（△）(単位)": "百万円", "従業員数": "60"},
+        {"法人番号": "9", "事業年度": "2023-03-31", "売上高": "999"}], nums)
+    assert z == {"1": {"財務_事業年度": "2023-03-31", "売上高": "200百万円", "経常利益": "", "当期純利益": "5百万円", "純資産額": "", "総資産額": "", "従業員数（財務情報）": "60"}}
+    j = gbiz.collect_extra("Jigyousyojoho", [
+        {"法人番号": "1", "被保険者数": "30", "全喪年月日": ""}, {"法人番号": "1", "被保険者数": "12", "全喪年月日": ""},
+        {"法人番号": "1", "被保険者数": "99", "全喪年月日": "2020-01-01"}], nums)  # 全喪の事業所は除く
+    assert j["1"] == {"事業所数": 2, "社会保険被保険者数": 42}
+    h = gbiz.collect_extra("Hojokinjoho", [{"法人番号": "1", "金額": "1,000"}, {"法人番号": "1", "金額": "500円"}], nums)
+    assert h["1"] == {"補助金件数": 2, "補助金合計額": 1500}
+    t = gbiz.collect_extra("Tokkyojoho", [{"法人番号": "1", "特許/意匠/商標": "特許"}, {"法人番号": "1", "特許/意匠/商標": "商標"}, {"法人番号": "1", "特許/意匠/商標": "特許"}], nums)
+    assert t["1"] == {"特許件数": 2, "商標件数": 1}
+    n = gbiz.collect_extra("TodokedeNinteijoho", [{"法人番号": "1", "名称": "えるぼし"}, {"法人番号": "1", "名称": "えるぼし"}, {"法人番号": "1", "名称": "くるみん"}], nums)
+    assert n["1"] == {"届出・認定": "えるぼし・くるみん"}
+
+
+def test_match_with_extras_then_export_from_company_csv(tmp_path, monkeypatch):
+    import zipfile
+    gdb, zp, cc, out = (str(tmp_path / x) for x in ("g.db", "k.zip", "c.csv", "o.csv"))
+    seller = rakuten.parse_info(rakuten.decode(Resp(body=info_page(JP))))
+    p = str(tmp_path / "s.db")
+    c = db.connect(p)
+    db.add_ids(c, [("a", "")])
+    db.save_result(c, "a", "ok", seller, "")
+    write_bulk(zp, [["1010001000000", "株式会社アルマード", "", "東京都", "中央区", "日本橋室町4-6-2", "", "", "", "", "", ""]])
+    jz = str(tmp_path / "j.zip")
+    with zipfile.ZipFile(jz, "w") as z:
+        z.writestr("Jigyousyojoho_UTF-8.csv", "\ufeff法人番号,被保険者数,全喪年月日\n1010001000000,40,\n")
+    assert cli.main(["--db", gdb, "gbiz-match", "--bulk", zp, "--from", p + ":rakuten", "--extra", f"Jigyousyojoho={jz}"]) == 0
+    assert cli.main(["--db", gdb, "gbiz-export", "--out", cc]) == 0
+    assert cli.main(["--db", p, "export", "--site", "rakuten", "--gbiz-csv", cc, "--out", out]) == 0
+    rows = list(csv.DictReader(open(out, encoding="utf-8-sig")))
+    assert rows[0]["法人番号"] == "1010001000000" and rows[0]["社会保険被保険者数"] == "40" and rows[0]["特許件数"] == ""

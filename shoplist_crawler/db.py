@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS gbiz_cache (
     capital          TEXT,
     founded          TEXT,
     representative   TEXT,
+    extra            TEXT,          -- 他の情報種別(財務・職場・事業所・補助金など)をまとめたJSON
     fetched_at       TEXT NOT NULL
 );
 
@@ -110,7 +111,7 @@ def connect(path: str) -> sqlite3.Connection:
         if col not in cols:
             conn.execute(f"ALTER TABLE sellers ADD COLUMN {col} TEXT")
     gcols = {r[1] for r in conn.execute("PRAGMA table_info(gbiz_cache)")}
-    for col in ("capital", "founded", "representative"):
+    for col in ("capital", "founded", "representative", "extra"):
         if col not in gcols:
             conn.execute(f"ALTER TABLE gbiz_cache ADD COLUMN {col} TEXT")
     conn.commit()
