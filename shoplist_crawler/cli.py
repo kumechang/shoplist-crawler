@@ -1032,9 +1032,13 @@ def cmd_gbiz_export(args) -> int:
     with open(args.out, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=list(gbiz.COMPANY_FIELDS))
         w.writeheader()
+        filled = {c: 0 for c in gbiz.COLUMNS}
         for row in gbiz.company_rows(conn):
             w.writerow(row)
             n += 1
+            for c in filled:
+                filled[c] += bool(row[c])
+    print("埋まっている項目(社数): " + " / ".join(f"{c} {v}" for c, v in filled.items()))
     total = conn.execute("SELECT COUNT(*) FROM gbiz_cache").fetchone()[0]
     print(f"{n} 社を {args.out} に出力しました(照会 {total} 社中)")
     return 0
