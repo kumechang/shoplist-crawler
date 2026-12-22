@@ -16,13 +16,17 @@ on:
         type: boolean
         default: false
       collect_minutes:
-        description: "ジャンルの確認に使う最大時間(分)"
+        description: "ジャンルの確認に使う最大時間(分)。全ジャンルの確認が終わるまで、実行をまたいで続きから"
         type: string
-        default: "30"
+        default: "120"
       max_genres:
-        description: "確認するジャンル数の上限(入口の8ジャンルを含む)。動作確認では10など小さくする"
+        description: "確認するジャンル数の上限(入口を含む)。動作確認では10など小さくする"
         type: string
-        default: "200"
+        default: "3000"
+      reexpand:
+        description: "入口ジャンルを見直して、下位ジャンルを足し直す(max_genres を増やした最初の1回だけ)"
+        type: boolean
+        default: false
       limit:
         description: "新店舗の情報取得: 今回取得する最大店舗数"
         type: string
@@ -61,8 +65,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
-      COLLECT_MINUTES: ${{ inputs.collect_minutes || '30' }}
-      MAX_GENRES: ${{ inputs.max_genres || '200' }}
+      COLLECT_MINUTES: ${{ inputs.collect_minutes || '120' }}
+      MAX_GENRES: ${{ inputs.max_genres || '3000' }}
+      REEXPAND: ${{ inputs.reexpand }}
       LIMIT: ${{ inputs.limit || '5000' }}
       REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
       REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
@@ -96,14 +101,14 @@ jobs:
       - name: Restore DB from previous run
         run: scripts/restore_db.sh
 
-      # ① 店舗の発見: ジャンルページを3秒おきに見る(数分)
+      # ① 店舗の発見: ジャンル一覧(/category/)の全ジャンルのページを3秒おきに見る。時間切れでも、次の実行が続きから
       - name: "① Discover shops"
         id: discover
         # 403/429/503でブロックされたときなどは失敗になるが、集めた分は保存されている(次の実行は起動しない)
         continue-on-error: true
-        timeout-minutes: 60
+        timeout-minutes: 130
         run: |
-          shoplist --db rakuten.db rakuten-discover --max-minutes "$COLLECT_MINUTES" --max-genres "$MAX_GENRES" --recrawl-days "$RECRAWL_DAYS" --done-file discover.done
+          shoplist --db rakuten.db rakuten-discover --genre-index ${REEXPAND:+$([ "$REEXPAND" = true ] && echo --reexpand)} --max-minutes "$COLLECT_MINUTES" --max-genres "$MAX_GENRES" --recrawl-days "$RECRAWL_DAYS" --done-file discover.done
 
       # ② 新店舗の情報取得(3秒おき)。INTで打ち切っても取得済み分は保存済みで、次回は続きから
       - name: "② Fetch info of new shops"

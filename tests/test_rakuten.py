@@ -139,3 +139,24 @@ def test_export_skips_excluded(tmp_path, monkeypatch):
     assert cli.main(["--db", dbp, "export", "--site", "rakuten", "--out", out]) == 0
     rows = list(csv.DictReader(open(out, encoding="utf-8-sig")))
     assert [r["URL"] for r in rows] == ["https://www.rakuten.co.jp/jp/info.html"]
+
+
+def test_discover_genre_index_seeds_and_reexpand(tmp_path, monkeypatch):
+    dbp = str(tmp_path / "t.db")
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(rakuten, "genre_index", lambda session: ["700001", "700002", "100939"])
+    pages = {"700001": (["a"], ["800001", "800002"])}
+    calls = []
+
+    def genre_page(session, genre):
+        calls.append(genre)
+        return pages.get(genre, ([], []))
+
+    monkeypatch.setattr(rakuten, "genre_page", genre_page)
+    args = ["--db", dbp, "rakuten-discover", "--delay", "0", "--genre-index", "--max-genres", "12"]
+    assert cli.main(args) == 0
+    assert {"700001", "700002", "800001", "800002"} <= set(calls) and calls.count("100939") == 1
+    calls.clear()
+    assert cli.main(args) == 0 and calls == []  # 終わったものはやり直さない
+    assert cli.main(args + ["--reexpand"]) == 0  # 入口だけ見直す(下位ジャンルは終わったまま)
+    assert "800001" not in calls and "700001" in calls

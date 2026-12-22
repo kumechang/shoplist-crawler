@@ -77,6 +77,17 @@ def parse_genre(html: str) -> tuple[list[str], list[str]]:
     return shops, genres
 
 
+GENRE_INDEX_URL = BASE + "/category/"
+
+
+def genre_index(session: requests.Session) -> list[str]:
+    """ジャンル一覧ページ(/category/)に載っている、楽天全体のジャンルIDを返す。"""
+    resp = get_with_retry(session, GENRE_INDEX_URL)
+    if resp.status_code != 200:
+        raise DiscoverError(f"HTTP {resp.status_code}", resp.status_code)
+    return parse_genre(decode(resp))[1]
+
+
 def genre_page(session: requests.Session, genre: str) -> tuple[list[str], list[str]]:
     resp = get_with_retry(session, GENRE_URL.format(genre=genre))
     if resp.status_code != 200:

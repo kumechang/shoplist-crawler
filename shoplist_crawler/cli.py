@@ -302,7 +302,21 @@ def cmd_rakuten_discover(args) -> int:
     if args.done_file and os.path.exists(args.done_file):
         os.remove(args.done_file)
     seeds = list(rakuten.SEED_GENRES) + list(args.genre or [])
+    if args.genre_index:  # 楽天全体のジャンルを入口にする(ジャンル一覧ページ1枚)
+        try:
+            seeds += rakuten.genre_index(session)
+        except rakuten.DiscoverError as e:
+            print(f"ジャンル一覧でエラー: {e}", file=sys.stderr)
+            return 3 if e.status in (403, 429, 503) else 1
+        except Exception as e:
+            print(f"ジャンル一覧で通信エラー: {type(e).__name__}", file=sys.stderr)
+            return 1
+        time.sleep(args.delay)
+    seeds = list(dict.fromkeys(seeds))
     db.add_queries(conn, rakuten.SITE, seeds, seed=True)
+    if args.reexpand:  # 入口ジャンルをもう一度見て、下位ジャンルを(上限まで)足し直す
+        conn.execute("UPDATE search_queries SET done_at=NULL, pages_done=0 WHERE site=? AND seed=1", (rakuten.SITE,))
+        conn.commit()
     seed_set = set(seeds)
     new_total, pages = 0, 0
     while True:
@@ -1131,6 +1145,8 @@ def build_parser() -> argparse.ArgumentParser:
     rk.add_argument("--max-minutes", type=float, help="この時間で中断(再実行で続きから)")
     rk.add_argument("--max-genres", type=int, default=200, help="確認するジャンル数の上限(入口ジャンルを含む) (default: 200)")
     rk.add_argument("--genre", action="append", help="入口ジャンルIDを足す(複数指定可)")
+    rk.add_argument("--genre-index", action="store_true", help="ジャンル一覧ページ(/category/)の全ジャンルを入口にする(大規模に集めるとき)")
+    rk.add_argument("--reexpand", action="store_true", help="入口ジャンルを見直して、下位ジャンルを足し直す(--max-genres を増やしたあとに1回)")
     rk.add_argument("--recrawl-days", type=float, default=30, help="確認してからこの日数が経ったジャンルは、やり直す (default: 30, 0=やり直さない)")
     rk.add_argument("--done-file", help="すべてのジャンルの確認が終わったときだけ、このファイルを作る")
     rk.set_defaults(func=cmd_rakuten_discover)
