@@ -1,0 +1,210 @@
+name: rakuten
+
+# 楽天市場の店舗情報(美容・コスメのジャンルから)。ほかのモールとは別のDB・別のArtifactで、同時に動いても衝突しない。
+#  ① 発見: ジャンルページ(/category/<ID>/)から店舗IDを集める(数分)
+#  ② 取得: 店舗ごとの会社概要(/<店舗ID>/info.html)を、3秒おき・1本ずつ取得(1店舗あたり約4秒)
+#  ③ 更新: 取得から日数が経った店舗を取り直し、変更・閉店を記録
+# アクセス制限(403/429)を受けたら、その回の取得を止める(回避しない)。止まったときは次の実行も起動しない。
+# CSVには代表者名・メールなどが含まれる。Artifactは暗号化したものだけを上げ、S3のバケットは非公開にすること。
+on:
+  schedule:
+    - cron: "47 19 * * 0" # 毎週日曜 19:47 UTC(月曜 4:47 JST)。連続実行の予備と、完了後の定期メンテナンス
+  workflow_dispatch:
+    inputs:
+      chain:
+        description: "やることが残っていれば、終わったあとに次の実行を自動で起動し続ける(最初の起動は true)"
+        type: boolean
+        default: false
+      collect_minutes:
+        description: "ジャンルの確認に使う最大時間(分)"
+        type: string
+        default: "30"
+      max_genres:
+        description: "確認するジャンル数の上限(入口の8ジャンルを含む)。動作確認では10など小さくする"
+        type: string
+        default: "200"
+      limit:
+        description: "新店舗の情報取得: 今回取得する最大店舗数"
+        type: string
+        default: "5000"
+      refresh_limit:
+        description: "既存店舗の更新チェック: 今回チェックする最大店舗数"
+        type: string
+        default: "3000"
+      refresh_days:
+        description: "取得からこの日数が経った店舗を更新チェックする"
+        type: string
+        default: "30"
+      recrawl_days:
+        description: "終わってからこの日数が経った検索語は、検索し直して新店舗を見つける"
+        type: string
+        default: "30"
+      force_s3_upload:
+        description: "取得が終わっていなくても、いまのCSVをS3にアップロードする(動作確認用)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write # 前回のArtifactのダウンロードと、次の実行の起動(連続実行)のため
+  id-token: write # AWS(S3)へのOIDC接続のため
+
+concurrency:
+  group: rakuten
+  cancel-in-progress: false
+
+jobs:
+  rakuten:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355 # GitHubホステッドランナーのジョブ上限は360分
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      COLLECT_MINUTES: ${{ inputs.collect_minutes || '30' }}
+      MAX_GENRES: ${{ inputs.max_genres || '200' }}
+      LIMIT: ${{ inputs.limit || '5000' }}
+      REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
+      REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
+      RECRAWL_DAYS: ${{ inputs.recrawl_days || '30' }}
+      CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
+      # restore_db.sh に渡す(他のサイトとは別のArtifact・ファイル名)
+      WORKFLOW_FILE: rakuten.yml
+      ARTIFACT_NAME: rakuten-data
+      ENC_FILE: rakuten.db.enc
+      DB_FILE: rakuten.db
+    steps:
+      - name: Record job start
+        run: echo "JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install .
+
+      - name: Check secrets
+        run: |
+          if [ -z "$DB_PASSPHRASE" ]; then
+            echo "::error::Secret DB_PASSPHRASE が未設定です(個人情報を含むDBを暗号化するために必須)"
+            exit 1
+          fi
+
+      - name: Restore DB from previous run
+        run: scripts/restore_db.sh
+
+      # ① 店舗の発見: ジャンルページを3秒おきに見る(数分)
+      - name: "① Discover shops"
+        id: discover
+        # 403/429/503でブロックされたときなどは失敗になるが、集めた分は保存されている(次の実行は起動しない)
+        continue-on-error: true
+        timeout-minutes: 60
+        run: |
+          shoplist --db rakuten.db rakuten-discover --max-minutes "$COLLECT_MINUTES" --max-genres "$MAX_GENRES" --recrawl-days "$RECRAWL_DAYS" --done-file discover.done
+
+      # ② 新店舗の情報取得(3秒おき)。INTで打ち切っても取得済み分は保存済みで、次回は続きから
+      - name: "② Fetch info of new shops"
+        id: fetch
+        timeout-minutes: 160
+        run: |
+          timeout -s INT 9000 shoplist --db rakuten.db fetch --site rakuten --limit "$LIMIT" || [ $? -eq 124 ]
+
+      # ③ 既存店舗の更新チェック
+      - name: "③ Refresh existing shops"
+        if: ${{ !cancelled() }}
+        timeout-minutes: 70
+        run: |
+          timeout -s INT 3600 shoplist --db rakuten.db refresh --site rakuten --older-than-days "$REFRESH_DAYS" --limit "$REFRESH_LIMIT" || [ $? -eq 124 ]
+
+      - name: Export, encrypt
+        if: always() && hashFiles('rakuten.db') != ''
+        run: |
+          mkdir -p out
+          shoplist --db rakuten.db export --site rakuten --out rakuten.csv
+          shoplist --db rakuten.db export --site rakuten --format full --include-closed --out rakuten_full.csv
+          shoplist --db rakuten.db changes --since-days 3650 --out rakuten_changes.csv
+          scripts/crypt.sh enc rakuten.db out/rakuten.db.enc
+          scripts/crypt.sh enc rakuten.csv out/rakuten.csv.enc
+          scripts/crypt.sh enc rakuten_full.csv out/rakuten_full.csv.enc
+          scripts/crypt.sh enc rakuten_changes.csv out/rakuten_changes.csv.enc
+          echo '### 楽天市場の進捗' >> "$GITHUB_STEP_SUMMARY"
+          shoplist --db rakuten.db status >> "$GITHUB_STEP_SUMMARY"
+
+      # publicリポジトリのArtifactは誰でもダウンロードできるため、必ず暗号化したものだけを上げる
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: always() && hashFiles('out/rakuten.db.enc') != ''
+        with:
+          name: rakuten-data
+          path: out/
+          retention-days: 90
+
+      # 取得が終わったら(未取得0 かつ 発見が完了)、CSVをS3にアップロードする。
+      # リポジトリ変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET(任意: S3_PREFIX)が未設定なら、何もしない。
+      # 認証はOIDC(長期のアクセスキーは使わない)。CSVには個人情報が含まれるので、バケットは非公開にすること。
+      - name: Check whether to upload the CSV to S3
+        id: s3
+        if: always() && hashFiles('rakuten.csv') != ''
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION_VAR: ${{ vars.AWS_REGION }}
+          FORCE: ${{ inputs.force_s3_upload }}
+        run: |
+          ready=false
+          if [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ]; then
+            pending=$(shoplist --db rakuten.db pending-count)
+            if [ "$FORCE" = "true" ] || { [ -f discover.done ] && [ "$pending" -eq 0 ]; }; then ready=true; fi
+          else
+            echo "S3の設定(変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET)が未設定なので、アップロードしません"
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+      - name: Configure AWS credentials (OIDC)
+        if: steps.s3.outputs.ready == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload CSV to S3
+        if: steps.s3.outputs.ready == 'true'
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          day=$(date -u +%Y%m%d)
+          scripts/flag_csv.sh rakuten rakuten.db rakuten.csv
+          for name in "rakuten_${day}.csv" "rakuten_latest.csv"; do
+            aws s3 cp rakuten.csv "s3://${S3_BUCKET}/${prefix}/rakuten/${name}" \
+              --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+          done
+          msg="S3にアップロードしました: ${prefix}/rakuten/rakuten_${day}.csv と rakuten_latest.csv ($(wc -l < rakuten.csv) 行)"
+          echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+      # 連続実行: やることが残っていれば、次の実行をここで起動する(アップロードのあと)。
+      # 止めたいとき: Actions で rakuten を Disable workflow にする / リポジトリ変数 RAKUTEN_CHAIN を false にする
+      - name: Start the next run right away if work remains
+        if: >-
+          ${{ !cancelled()
+          && env.CHAIN == 'true' && vars.RAKUTEN_CHAIN != 'false'
+          && steps.upload.outcome == 'success'
+          && steps.fetch.outcome != 'failure'
+          && steps.discover.outcome != 'failure' }}
+        run: |
+          pending=$(shoplist --db rakuten.db pending-count)
+          if [ -f discover.done ]; then discovery="完了"; else discovery="継続中"; fi
+          if [ "$pending" -gt 0 ] || [ "$discovery" != "完了" ]; then
+            msg="未取得 ${pending} 件 / 発見 ${discovery} → 次の実行を起動します"
+            echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            gh workflow run rakuten.yml --ref "$GITHUB_REF_NAME" -f chain=true \
+              -f collect_minutes="$COLLECT_MINUTES" -f max_genres="$MAX_GENRES" -f limit="$LIMIT" \
+              -f refresh_limit="$REFRESH_LIMIT" -f refresh_days="$REFRESH_DAYS" -f recrawl_days="$RECRAWL_DAYS"
+          else
+            msg="やることが残っていないので、次の実行は起動しません"
+            echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          fi

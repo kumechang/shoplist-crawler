@@ -11,7 +11,7 @@ import time
 import requests
 from urllib.parse import urlsplit
 
-from . import caa, gov, shopify, wix, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
+from . import caa, gov, rakuten, shopify, wix, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
 from .http import new_session
 
 
@@ -187,6 +187,9 @@ def _run_fetch_loop(conn, targets: list[str], save, delay: float, fetch=None) ->
             label = save(conn, sid, r)
             detail = f" {r.error}" if r.error else ""
             print(f"[{i}/{len(targets)}] {sid}: {label}{detail}", flush=True)
+            if r.fatal:
+                print("アクセス制限を検出したため、この回の取得を止めます(回避はしません。時間をおいて再実行してください)", file=sys.stderr)
+                return 3
             if r.status == "error" and not r.layout:
                 errors += 1  # 通信・アクセス制限などのエラー
             elif not r.layout:
@@ -216,6 +219,8 @@ def _site(args):
         return anamall.fetch_guide, anamall.DEFAULT_DELAY, anamall.to_sample_row
     if site == "aupay":
         return aupay.fetch_kmem, aupay.DEFAULT_DELAY, aupay.to_sample_row
+    if site == "rakuten":
+        return rakuten.fetch_info, rakuten.DEFAULT_DELAY, rakuten.to_sample_row
     if site == "colorme":
         return colorme.fetch_info, colorme.DEFAULT_DELAY_FETCH, colorme.to_sample_row
     if site == "base":
@@ -285,6 +290,55 @@ def cmd_aupay_discover(args) -> int:
             f.write("done\n")
     q_total, q_done = db.query_progress(conn, aupay.SITE)
     print(f"全検索語({q_total})の検索が完了しました。今回の新規店舗 {new_total} 件")
+    print(db.counts(conn))
+    return 0
+
+
+def cmd_rakuten_discover(args) -> int:
+    """楽天市場のジャンルページ(/category/<ID>/)から店舗IDを集める。入口ジャンルのページに出る下位ジャンルも、検索語に足す。"""
+    conn = db.connect(args.db)
+    session = new_session()
+    deadline = time.monotonic() + args.max_minutes * 60 if args.max_minutes else None
+    if args.done_file and os.path.exists(args.done_file):
+        os.remove(args.done_file)
+    seeds = list(rakuten.SEED_GENRES) + list(args.genre or [])
+    db.add_queries(conn, rakuten.SITE, seeds, seed=True)
+    seed_set = set(seeds)
+    new_total, pages = 0, 0
+    while True:
+        if deadline and time.monotonic() > deadline:
+            print(f"時間切れのため中断します(進捗は保存済み)。今回の新規店舗 {new_total} 件 / {pages} ジャンル")
+            return 0
+        nxt = db.next_query(conn, rakuten.SITE, args.recrawl_days or None)
+        if nxt is None:
+            break
+        genre = nxt[0]
+        try:
+            shops, genres = rakuten.genre_page(session, genre)
+        except rakuten.DiscoverError as e:
+            print(f"ジャンル {genre} でエラー: {e}", file=sys.stderr)
+            return 3 if e.status in (403, 429, 503) else 1
+        except Exception as e:  # 通信エラーなど
+            print(f"ジャンル {genre} で通信エラー: {type(e).__name__}", file=sys.stderr)
+            return 1
+        pages += 1
+        new = db.add_ids(conn, [(s, "") for s in shops])
+        new_total += new
+        added = 0
+        if genre in seed_set:  # 入口ジャンルの下位だけ足す(さらに下へは広げない)
+            total_genres, _ = db.query_progress(conn, rakuten.SITE)
+            room = max(args.max_genres - total_genres, 0)
+            fresh = [g for g in genres if g not in seed_set][:room]
+            db.add_queries(conn, rakuten.SITE, fresh)
+            added = len(fresh)
+        db.save_query(conn, rakuten.SITE, genre, len(shops), 1, True)
+        print(f"ジャンル {genre}: 店舗 {len(shops)} / 新規 {new} / 下位ジャンル追加 {added}", flush=True)
+        time.sleep(args.delay + random.random() * args.delay * 0.5)
+    if args.done_file:
+        with open(args.done_file, "w", encoding="utf-8") as f:
+            f.write("done\n")
+    q_total, q_done = db.query_progress(conn, rakuten.SITE)
+    print(f"全ジャンル({q_total})の確認が完了しました。今回の新規店舗 {new_total} 件")
     print(db.counts(conn))
     return 0
 
@@ -1072,11 +1126,20 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--done-file", help="すべての検索語が終わったときだけ、このファイルを作る")
     au.set_defaults(func=cmd_aupay_discover)
 
+    rk = sub.add_parser("rakuten-discover", help="楽天市場のジャンルページから店舗IDを集める")
+    rk.add_argument("--delay", type=float, default=rakuten.DEFAULT_DELAY, help="リクエスト間隔(秒。最大50%%上乗せ)")
+    rk.add_argument("--max-minutes", type=float, help="この時間で中断(再実行で続きから)")
+    rk.add_argument("--max-genres", type=int, default=200, help="確認するジャンル数の上限(入口ジャンルを含む) (default: 200)")
+    rk.add_argument("--genre", action="append", help="入口ジャンルIDを足す(複数指定可)")
+    rk.add_argument("--recrawl-days", type=float, default=30, help="確認してからこの日数が経ったジャンルは、やり直す (default: 30, 0=やり直さない)")
+    rk.add_argument("--done-file", help="すべてのジャンルの確認が終わったときだけ、このファイルを作る")
+    rk.set_defaults(func=cmd_rakuten_discover)
+
     ad = sub.add_parser("anamall-discover", help="ANA Mall のショップ一覧から店舗コードを集める(1リクエスト)")
     ad.set_defaults(func=cmd_anamall_discover)
 
     fr = sub.add_parser("fill-rate", help="CSVの列ごとに、埋まっている店舗の数を表示する(値は出さない)")
-    fr.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="対象のモール (default: yahoo)")
+    fr.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="yahoo", help="対象のモール (default: yahoo)")
     fr.add_argument("--missing", action="append", help="この列が空の店舗のコードも表示する(複数指定可)")
     fr.set_defaults(func=cmd_fill_rate)
 
@@ -1175,8 +1238,8 @@ def build_parser() -> argparse.ArgumentParser:
     a.set_defaults(func=cmd_add_ids)
 
     f = sub.add_parser("fetch", help="未取得の店舗の会社概要ページを取得する")
-    f.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="取得先のモール (default: yahoo)")
-    f.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒 / base=3秒 / shopify=3秒 / wix=3秒)")
+    f.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="yahoo", help="取得先のモール (default: yahoo)")
+    f.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / rakuten=3秒 / colorme=2秒 / base=3秒 / shopify=3秒 / wix=3秒)")
     f.add_argument("--shard", default="", help="並列に動かすときの分担「番号/全体の数」(例: 0/3) (default: 分担しない)")
     f.add_argument("--limit", type=int, help="今回取得する最大件数")
     f.add_argument("--retry-errors", action="store_true", help="前回エラーだった店舗も再取得")
@@ -1185,8 +1248,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     r = sub.add_parser("refresh", help="取得から日数が経った店舗を取り直して、変更・閉店を記録する")
     r.add_argument("--older-than-days", type=float, default=30, help="取得からこの日数が経った店舗が対象 (default: 30)")
-    r.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="取得先のモール (default: yahoo)")
-    r.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / colorme=2秒 / base=3秒 / shopify=3秒 / wix=3秒)")
+    r.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="yahoo", help="取得先のモール (default: yahoo)")
+    r.add_argument("--delay", type=float, default=None, help="リクエスト間隔(秒)。ランダムに最大50%%上乗せ (既定: yahoo=2秒 / anamall=10秒 / aupay=3秒 / rakuten=3秒 / colorme=2秒 / base=3秒 / shopify=3秒 / wix=3秒)")
     r.add_argument("--shard", default="", help="並列に動かすときの分担「番号/全体の数」(例: 0/3) (default: 分担しない)")
     r.add_argument("--limit", type=int, help="今回チェックする最大件数")
     r.set_defaults(func=cmd_refresh)
@@ -1217,7 +1280,7 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--out", default="shops.csv")
     e.add_argument("--format", choices=("sample", "full"), default="sample",
                    help="sample=指定の列(店舗×カテゴリーごとに1行) / full=全項目(1店舗1行)")
-    e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "colorme", "base", "shopify", "wix"), default="yahoo", help="CSVを作るモール (default: yahoo)")
+    e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="yahoo", help="CSVを作るモール (default: yahoo)")
     e.add_argument("--include-closed", action="store_true", help="閉店・削除を検出した店舗(最後に取れた内容)も出力に含める")
     e.add_argument("--caa", metavar="CSV", action="append", help="caa-fetch / gov-fetch で作った処分の一覧CSV(複数指定できる)。指定すると、会社名が一致した店舗に「処分歴」「処分歴の根拠法令」列を足す")
     e.set_defaults(func=cmd_export)

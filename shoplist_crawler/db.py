@@ -353,6 +353,8 @@ def iter_sample_rows(conn: sqlite3.Connection, include_closed: bool = False, row
         f"SELECT seller_id, raw_json FROM sellers WHERE status IN {_statuses(include_closed)} ORDER BY seller_id"
     ):
         base = (row_builder or to_sample_row)(sid, json.loads(raw))
+        if base is None:  # 除外対象(例: 楽天の海外事業者)
+            continue
         for cat in cats.get(sid) or [""]:
             yield {**base, "カテゴリー": cat}
 

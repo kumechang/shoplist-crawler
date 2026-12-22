@@ -164,6 +164,23 @@ shoplist --db anamall.db export --site anamall --out anamall.csv       # Yahoo �
 - **アクセス間隔は10秒**です。ANA Mall の `robots.txt` が、AI のクローラー向けに `Crawl-delay: 10` を求めているためです(私のクローラーの名乗りはその一覧にはありませんが、サイトの意図に合わせています)。
 - ワークフローは、毎週土曜 18:37 UTC(日曜 3:37 JST)と手動実行で動きます。約250店舗で約45分です。結果は暗号化して、Artifact `anamall-data` に保存します(Yahoo と同じ `DB_PASSPHRASE`)。
 
+## 楽天市場(美容・コスメ)
+
+別のDB・別のワークフロー(`.github/workflows/rakuten.yml`)で動かします。
+
+```bash
+shoplist --db rakuten.db rakuten-discover --max-minutes 10       # ジャンルページから店舗IDを集める(中断しても続きから)
+shoplist --db rakuten.db fetch --site rakuten --limit 20         # 会社概要(/<店舗ID>/info.html)を取得(3秒おき)
+shoplist --db rakuten.db export --site rakuten --out rakuten.csv # Yahoo と同じ11列
+```
+
+- **発見**: `https://www.rakuten.co.jp/category/<ジャンルID>/` に載っている店舗を集めます。入口は美容・コスメの8ジャンルで、そのページに出る下位ジャンル(上限 `--max-genres`、既定200)も見ます。各ジャンルの1ページ目だけなので、店舗数は人気・大手に偏ります。ほかのジャンルを足すときは `--genre <ID>`。
+- **取得**: 会社名・郵便番号・住所・電話・代表者・運営責任者(店舗運営責任者)・メールを取ります。フリガナ・カテゴリーの項目はなく、空欄です。楽天のドメインのメールは除き、`privacy@` などの窓口は後回しにします。
+- **CSVに出さないもの**: 海外事業者(日本の住所でないもの)と、楽天の代理運営の店舗。
+- **アクセス**: 3秒おき(最大50%上乗せ)・1本ずつ。403/429を受けたらその回を止め、次の実行も起動しません(プロキシなどでの回避はしません)。`robots.txt` で `/category/` と `/<店舗ID>/info.html` は禁止されていません。利用規約は、自動購入と過度な負荷を禁じています。
+- **GitHub Actions**: `rakuten` を `chain` にチェックを入れて実行します。止めるときは Disable workflow か、リポジトリ変数 `RAKUTEN_CHAIN` を `false` に。結果は暗号化して Artifact `rakuten-data` に保存し、S3 の `<S3_PREFIX>/rakuten/rakuten_latest.csv` にも上がります(処分歴の列つき)。
+- gBizINFO との突き合わせ(従業員数など)と、同じ会社の店舗のまとめは、まだ入れていません。
+
 ## au PAY マーケット
 
 Yahoo・ANA Mall とは別のDB・別のワークフロー(`.github/workflows/aupay.yml`)で動かします。

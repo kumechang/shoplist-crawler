@@ -77,6 +77,7 @@ class FetchResult:
     seller: dict | None = None
     error: str = ""
     layout: bool = False  # 通信ではなく、そのページの書式が読めなかったエラー(店舗ごとの書式の違いなど)
+    fatal: bool = False  # アクセス制限(403/429)など。その回の取得をすぐ止める
 
 
 def parse_seller(html: str) -> dict | None:
