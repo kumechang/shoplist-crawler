@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       file:
-        description: "ダウンロードする情報種別(Kihonjoho=基本情報 / Shokubajoho=職場情報 / Hojinjoho=法人情報(一括)など)"
+        description: "ダウンロードする情報種別(空白区切りで複数。列名と件数を表示するだけ)"
         type: string
-        default: "Kihonjoho"
+        default: "Zaimujoho Shokubajoho Jigyousyojoho TodokedeNinteijoho Hyoshojoho Hojokinjoho Chotatsujoho Tokkyojoho"
 
 permissions:
   contents: read
@@ -20,29 +20,28 @@ concurrency:
 jobs:
   probe:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       GBIZINFO_API_TOKEN: ${{ secrets.GBIZINFO_API_TOKEN }}
-      FILE: ${{ inputs.file || 'Kihonjoho' }}
+      FILE: ${{ inputs.file || 'Zaimujoho Shokubajoho Jigyousyojoho TodokedeNinteijoho Hyoshojoho Hojokinjoho Chotatsujoho Tokkyojoho' }}
     steps:
-      - name: Download
+      - name: Download and inspect each type
         run: |
           [ -n "$GBIZINFO_API_TOKEN" ] || { echo "::error::Secret GBIZINFO_API_TOKEN が未設定です"; exit 1; }
           echo "::add-mask::$GBIZINFO_API_TOKEN"
           UA="shoplist-crawler/0.1 (personal use)"
-          curl -s -A "$UA" -c jar.txt -o /dev/null https://info.gbiz.go.jp/hojin/DownloadTop
-          code=$(curl -s -A "$UA" -b jar.txt -c jar.txt -o dl.bin -w "%{http_code}" -X POST https://info.gbiz.go.jp/hojin/Download \
-            --data-urlencode "downfile=$FILE" --data-urlencode "meta=" --data-urlencode "downenc=UTF-8" \
-            --data-urlencode "downtype=zip" --data-urlencode "isZip=on" --data-urlencode "apiToken=$GBIZINFO_API_TOKEN")
-          echo "HTTP $code / $(stat -c %s dl.bin) bytes / $(file -b dl.bin | cut -c1-80)"
-          if ! unzip -tq dl.bin >/dev/null 2>&1; then
-            echo "ZIPではありません。先頭(HTMLなら本文のテキストだけ):"; head -c 600 dl.bin | sed 's/<[^>]*>/ /g' | tr -s ' \n' ' '; echo; exit 1
-          fi
-      - name: Inspect
-        run: |
-          unzip -o -q dl.bin -d data
-          ls -l data
-          for f in data/*; do
-            echo "== $(basename "$f")  lines: $(wc -l < "$f")"
-            head -n 1 "$f" | cut -c1-1500
+          for f in $FILE; do
+            echo "=================== $f"
+            rm -rf data dl.bin jar.txt
+            curl -s -A "$UA" -c jar.txt -o /dev/null https://info.gbiz.go.jp/hojin/DownloadTop
+            code=$(curl -s -A "$UA" -b jar.txt -c jar.txt -o dl.bin -w "%{http_code}" -X POST https://info.gbiz.go.jp/hojin/Download \
+              --data-urlencode "downfile=$f" --data-urlencode "meta=" --data-urlencode "downenc=UTF-8" \
+              --data-urlencode "downtype=zip" --data-urlencode "isZip=on" --data-urlencode "apiToken=$GBIZINFO_API_TOKEN")
+            echo "HTTP $code / $(stat -c %s dl.bin) bytes"
+            if ! unzip -tq dl.bin >/dev/null 2>&1; then echo "ZIPではありません"; head -c 300 dl.bin | sed 's/<[^>]*>/ /g' | tr -s ' \n' ' '; echo; continue; fi
+            unzip -o -q dl.bin -d data
+            for g in data/*; do
+              echo "-- $(basename "$g")  size: $(stat -c %s "$g")  lines: $(wc -l < "$g")"
+              head -n 1 "$g" | cut -c1-900
+            done
           done
