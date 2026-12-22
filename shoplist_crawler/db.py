@@ -47,6 +47,20 @@ CREATE TABLE IF NOT EXISTS search_queries (
     PRIMARY KEY (site, query)
 );
 
+-- gBizINFO で会社名から引いた法人情報(同じ会社を引き直さない)。key = 正規化した社名|都道府県。status: ok / none(一致なし・曖昧)
+CREATE TABLE IF NOT EXISTS gbiz_cache (
+    key              TEXT PRIMARY KEY,
+    name             TEXT,          -- 照会した会社名・住所(最初に見つけたもの)と、載っていたモール
+    addr             TEXT,
+    sites            TEXT,
+    status           TEXT NOT NULL,
+    corporate_number TEXT,
+    employee_number  TEXT,
+    company_url      TEXT,
+    industry         TEXT,
+    fetched_at       TEXT NOT NULL
+);
+
 -- カテゴリー一覧(カテゴリID取得API)の結果のキャッシュ。毎回の実行で、数百回のAPI呼び出しをやり直さないため。
 -- root_id=1 は「トップ階層のカテゴリーの一覧」(depth=1)。それ以外は、そのトップカテゴリーの配下の検索対象
 CREATE TABLE IF NOT EXISTS category_targets (

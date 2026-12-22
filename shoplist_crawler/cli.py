@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import random
@@ -11,7 +12,7 @@ import time
 import requests
 from urllib.parse import urlsplit
 
-from . import caa, gov, rakuten, shopify, wix, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
+from . import caa, gbiz, gov, rakuten, shopify, wix, anamall, api, aupay, base, categories, colorme, db, info, partition, probe
 from .http import new_session
 
 
@@ -963,15 +964,98 @@ def cmd_caa_match(args) -> int:
     return 0
 
 
+def _company_rows(conn, site: str):
+    """取得済みの店舗から (会社名, 住所) を返す。会社名のない店舗は除く。"""
+    build = _site(argparse.Namespace(site=site))[2] or info.to_sample_row
+    for sid, raw in conn.execute("SELECT seller_id, raw_json FROM sellers WHERE status='ok' ORDER BY seller_id"):
+        row = build(sid, json.loads(raw))
+        if row and row.get("会社名（商号）"):
+            yield row["会社名（商号）"], row["住所"]
+
+
+def cmd_gbiz_enrich(args) -> int:
+    """取得済みの店舗の会社名を gBizINFO で引き、法人番号・従業員数・ホームページ・業種を --db に保存する(トークンは環境変数 GBIZINFO_API_TOKEN)。
+    --from DB:サイト を付けると、そのDB(別のモールのDB)から会社を読み、結果は --db(法人情報だけのDB)に保存する。"""
+    token = os.environ.get(gbiz.TOKEN_ENV, "").strip()
+    if not token and not args.count_only:
+        print(f"エラー: 環境変数 {gbiz.TOKEN_ENV} が未設定です(GitHub の Secret に登録してください)", file=sys.stderr)
+        return 2
+    conn = db.connect(args.db)
+    sources = []
+    for spec in args.source or []:
+        path, _, site = spec.rpartition(":")
+        if not path or not os.path.exists(path):
+            print(f"注意: {spec} のDBが無いので飛ばします", file=sys.stderr)
+            continue
+        sources.append((db.connect(path), site))
+    if not args.source:
+        sources = [(conn, args.site)]
+    todo: dict[str, list] = {}
+    done = {r[0] for r in conn.execute("SELECT key FROM gbiz_cache")}
+    for c, site in sources:
+        for name, addr in _company_rows(c, site):
+            key = gbiz.cache_key(name, addr)
+            if key in done or key.endswith("|"):
+                continue
+            todo.setdefault(key, [name, addr, set()])[2].add(site)
+    if args.count_only:  # 連続実行の判断用: 未照会の会社数だけを表示する
+        print(len(todo))
+        return 0
+    targets = list(todo.items())[: args.limit or None]
+    print(f"gBizINFO で引く会社 {len(targets)} 件(未照会 {len(todo)} 件 / 照会済み {len(done)} 件)")
+    session, counts = gbiz.new_session(token), {"ok": 0, "none": 0}
+    try:
+        for i, (key, (name, addr, sites)) in enumerate(targets, 1):
+            try:
+                res = gbiz.lookup(session, name, addr)
+            except gbiz.GbizError as e:
+                print(f"gBizINFO でエラー: {e}(処理を止めます。ここまでの結果は保存済み)", file=sys.stderr)
+                return 3 if e.status in (401, 403, 429) else 1
+            except requests.RequestException as e:
+                print(f"通信エラー: {type(e).__name__}", file=sys.stderr)
+                return 1
+            gbiz.save(conn, key, res, name, addr, "・".join(sorted(sites)))
+            counts[res["status"]] += 1
+            if i % 100 == 0:
+                print(f"[{i}/{len(targets)}] 一致 {counts['ok']} / 一致なし {counts['none']}", flush=True)
+            time.sleep(args.delay)
+    except KeyboardInterrupt:
+        print("\n中断しました(照会済み分は保存済み)")
+    print(f"一致 {counts['ok']} / 一致なし(または曖昧) {counts['none']}")
+    return 0
+
+
+def cmd_gbiz_export(args) -> int:
+    """gBizINFO で見つかった会社を、1社1行のCSVにする。"""
+    conn = db.connect(args.db)
+    n = 0
+    with open(args.out, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=list(gbiz.COMPANY_FIELDS))
+        w.writeheader()
+        for row in gbiz.company_rows(conn):
+            w.writerow(row)
+            n += 1
+    total = conn.execute("SELECT COUNT(*) FROM gbiz_cache").fetchone()[0]
+    print(f"{n} 社を {args.out} に出力しました(照会 {total} 社中)")
+    return 0
+
+
 def cmd_export(args) -> int:
     conn = db.connect(args.db)
     decorate, extra = None, ()
+    if args.gbiz:
+        if args.format != "sample":
+            print("エラー: --gbiz は --format sample のときだけ使えます", file=sys.stderr)
+            return 1
+        decorate, extra = (lambda rows: gbiz.enrich_rows(rows, conn)), tuple(gbiz.COLUMNS)
     if args.caa:
         if args.format != "sample":
             print("エラー: --caa は --format sample のときだけ使えます", file=sys.stderr)
             return 1
         index = caa.build_index(caa.read_actions(args.caa))
-        decorate, extra = (lambda rows: caa.flag_rows(rows, index)), (caa.FLAG_COLUMN, caa.FLAG_SOURCE_COLUMN)
+        prev = decorate
+        decorate = (lambda rows: caa.flag_rows(prev(rows) if prev else rows, index))
+        extra = tuple(extra) + (caa.FLAG_COLUMN, caa.FLAG_SOURCE_COLUMN)
     n = db.export_csv(conn, args.out, args.format, args.include_closed, _site(args)[2], decorate, extra)
     print(f"{n} 件を {args.out} に出力しました")
     return 0
@@ -1151,6 +1235,18 @@ def build_parser() -> argparse.ArgumentParser:
     rk.add_argument("--done-file", help="すべてのジャンルの確認が終わったときだけ、このファイルを作る")
     rk.set_defaults(func=cmd_rakuten_discover)
 
+    ge = sub.add_parser("gbiz-enrich", help="会社名から gBizINFO で法人番号・従業員数などを引いて、DBに保存する(要 GBIZINFO_API_TOKEN)")
+    ge.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="rakuten", help="対象のモール (default: rakuten)")
+    ge.add_argument("--from", dest="source", action="append", metavar="DB:サイト", help="別のモールのDBから会社を読む(例: shops.db:yahoo)。複数指定できる。結果は --db に保存")
+    ge.add_argument("--count-only", action="store_true", help="未照会の会社数だけを表示する(APIは呼ばない)")
+    ge.add_argument("--limit", type=int, default=0, help="今回引く会社数の上限 (0=すべて)")
+    ge.add_argument("--delay", type=float, default=gbiz.DEFAULT_DELAY, help="リクエスト間隔(秒) (default: 1)")
+    ge.set_defaults(func=cmd_gbiz_enrich)
+
+    gx = sub.add_parser("gbiz-export", help="gBizINFO で見つかった会社を、1社1行のCSVにする")
+    gx.add_argument("--out", required=True)
+    gx.set_defaults(func=cmd_gbiz_export)
+
     ad = sub.add_parser("anamall-discover", help="ANA Mall のショップ一覧から店舗コードを集める(1リクエスト)")
     ad.set_defaults(func=cmd_anamall_discover)
 
@@ -1298,6 +1394,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="sample=指定の列(店舗×カテゴリーごとに1行) / full=全項目(1店舗1行)")
     e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="yahoo", help="CSVを作るモール (default: yahoo)")
     e.add_argument("--include-closed", action="store_true", help="閉店・削除を検出した店舗(最後に取れた内容)も出力に含める")
+    e.add_argument("--gbiz", action="store_true", help="gbiz-enrich で DB に保存した法人情報(法人番号・従業員数・企業ホームページ・業種)の列を足す")
     e.add_argument("--caa", metavar="CSV", action="append", help="caa-fetch / gov-fetch で作った処分の一覧CSV(複数指定できる)。指定すると、会社名が一致した店舗に「処分歴」「処分歴の根拠法令」列を足す")
     e.set_defaults(func=cmd_export)
 

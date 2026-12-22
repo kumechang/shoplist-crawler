@@ -8,6 +8,7 @@ site="$1"; db="$2"; out="$3"
 prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
 if aws s3 cp "s3://${S3_BUCKET}/${prefix}/caa/caa_actions_latest.csv" caa_actions.csv --only-show-errors 2>/dev/null; then
   args="--caa caa_actions.csv"
+  [ "${WITH_GBIZ:-}" = 1 ] && args="$args --gbiz"  # gbiz-enrich の結果の列も付ける
   # ほかの省庁・機関の一覧(gov-fetch。あれば使う)
   if aws s3 cp "s3://${S3_BUCKET}/${prefix}/gov/gov_actions_latest.csv" gov_actions.csv --only-show-errors 2>/dev/null; then args="$args --caa gov_actions.csv"; fi
   if aws s3 cp "s3://${S3_BUCKET}/${prefix}/mlit/mlit_actions_latest.csv" mlit_actions.csv --only-show-errors 2>/dev/null; then args="$args --caa mlit_actions.csv"; fi

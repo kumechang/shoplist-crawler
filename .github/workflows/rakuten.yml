@@ -31,6 +31,10 @@ on:
         description: "新店舗の情報取得: 今回取得する最大店舗数"
         type: string
         default: "5000"
+      gbiz_limit:
+        description: "gBizINFO で今回引く会社数の上限(動作確認では10など小さくする)"
+        type: string
+        default: "2000"
       refresh_limit:
         description: "既存店舗の更新チェック: 今回チェックする最大店舗数"
         type: string
@@ -63,6 +67,8 @@ jobs:
     timeout-minutes: 355 # GitHubホステッドランナーのジョブ上限は360分
     env:
       GH_TOKEN: ${{ github.token }}
+      GBIZINFO_API_TOKEN: ${{ secrets.GBIZINFO_API_TOKEN }}
+      WITH_GBIZ: "1"
       GH_REPO: ${{ github.repository }}
       DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
       COLLECT_MINUTES: ${{ inputs.collect_minutes || '120' }}
@@ -71,6 +77,7 @@ jobs:
       LIMIT: ${{ inputs.limit || '5000' }}
       REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
       REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
+      GBIZ_LIMIT: ${{ inputs.gbiz_limit || '2000' }}
       RECRAWL_DAYS: ${{ inputs.recrawl_days || '30' }}
       CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
       # restore_db.sh に渡す(他のサイトとは別のArtifact・ファイル名)
@@ -124,11 +131,20 @@ jobs:
         run: |
           timeout -s INT 3600 shoplist --db rakuten.db refresh --site rakuten --older-than-days "$REFRESH_DAYS" --limit "$REFRESH_LIMIT" || [ $? -eq 124 ]
 
+      # gBizINFO: 取得済みの店舗の会社名から、法人番号・従業員数・ホームページ・業種を引く(Secret GBIZINFO_API_TOKEN が未設定なら、飛ばす)。
+      # 照会済みの会社はDBに残るので、毎回の実行では新しい会社だけ。失敗しても店舗の収集は止めない。
+      - name: "④ gBizINFO enrich"
+        if: ${{ !cancelled() && env.GBIZINFO_API_TOKEN != '' }}
+        continue-on-error: true
+        timeout-minutes: 40
+        run: |
+          timeout -s INT 2100 shoplist --db rakuten.db gbiz-enrich --site rakuten --limit "$GBIZ_LIMIT" || [ $? -eq 124 ]
+
       - name: Export, encrypt
         if: always() && hashFiles('rakuten.db') != ''
         run: |
           mkdir -p out
-          shoplist --db rakuten.db export --site rakuten --out rakuten.csv
+          shoplist --db rakuten.db export --site rakuten --gbiz --out rakuten.csv
           shoplist --db rakuten.db export --site rakuten --format full --include-closed --out rakuten_full.csv
           shoplist --db rakuten.db changes --since-days 3650 --out rakuten_changes.csv
           scripts/crypt.sh enc rakuten.db out/rakuten.db.enc
@@ -208,7 +224,7 @@ jobs:
             echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
             gh workflow run rakuten.yml --ref "$GITHUB_REF_NAME" -f chain=true \
               -f collect_minutes="$COLLECT_MINUTES" -f max_genres="$MAX_GENRES" -f limit="$LIMIT" \
-              -f refresh_limit="$REFRESH_LIMIT" -f refresh_days="$REFRESH_DAYS" -f recrawl_days="$RECRAWL_DAYS"
+              -f gbiz_limit="$GBIZ_LIMIT" -f refresh_limit="$REFRESH_LIMIT" -f refresh_days="$REFRESH_DAYS" -f recrawl_days="$RECRAWL_DAYS"
           else
             msg="やることが残っていないので、次の実行は起動しません"
             echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"

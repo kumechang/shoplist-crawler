@@ -1,0 +1,155 @@
+name: gbiz
+
+# 取得済みの店舗(Yahoo・Color Me・Shopify・au PAY・ANA Mall)の会社名を、gBizINFO で引く。
+# 社名(正規化)と都道府県が一致する法人が1件だけのときに、法人番号・従業員数・ホームページ・業種を足す。
+# 結果は専用のDB(Artifact gbiz-data・暗号化)に貯め、1社1行のCSVを S3 の gbiz/ に上げる。照会済みの会社は引き直さない。
+# 楽天は rakuten.yml の中で引く。GitHub の Secret GBIZINFO_API_TOKEN が必要(401/403/429 を受けたら、その回を止める)。
+on:
+  schedule:
+    - cron: "23 21 * * 3" # 毎週水曜 21:23 UTC(木曜 6:23 JST)。新しく増えた会社を引く
+  workflow_dispatch:
+    inputs:
+      chain:
+        description: "未照会の会社が残っていれば、終わったあとに次の実行を自動で起動し続ける"
+        type: boolean
+        default: false
+      limit:
+        description: "今回引く会社数の上限(動作確認では20など小さくする)"
+        type: string
+        default: "6000"
+      delay:
+        description: "リクエスト間隔(秒)"
+        type: string
+        default: "1.0"
+
+permissions:
+  contents: read
+  actions: write # 各モールのDBのArtifactのダウンロードと、次の実行の起動のため
+  id-token: write # AWS(S3)へのOIDC接続のため
+
+concurrency:
+  group: gbiz
+  cancel-in-progress: false
+
+jobs:
+  gbiz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      GBIZINFO_API_TOKEN: ${{ secrets.GBIZINFO_API_TOKEN }}
+      LIMIT: ${{ inputs.limit || '6000' }}
+      DELAY: ${{ inputs.delay || '1.0' }}
+      CHAIN: ${{ github.event_name == 'schedule' || inputs.chain }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+
+      - name: Check secrets
+        run: |
+          [ -n "$DB_PASSPHRASE" ] || { echo "::error::Secret DB_PASSPHRASE が未設定です"; exit 1; }
+          [ -n "$GBIZINFO_API_TOKEN" ] || { echo "::error::Secret GBIZINFO_API_TOKEN が未設定です"; exit 1; }
+
+      - name: Restore gBizINFO DB from previous run
+        env: { WORKFLOW_FILE: gbiz.yml, ARTIFACT_NAME: gbiz-data, ENC_FILE: gbiz.db.enc, DB_FILE: gbiz.db }
+        run: scripts/restore_db.sh
+      - name: Restore Yahoo DB
+        env: { WORKFLOW_FILE: crawl.yml, ARTIFACT_NAME: shops-data, ENC_FILE: shops.db.enc, DB_FILE: shops.db }
+        run: scripts/restore_db.sh
+      - name: Restore Color Me Shop DB
+        env: { WORKFLOW_FILE: colorme.yml, ARTIFACT_NAME: colorme-data, ENC_FILE: colorme.db.enc, DB_FILE: colorme.db }
+        run: scripts/restore_db.sh
+      - name: Restore Shopify DB
+        env: { WORKFLOW_FILE: shopify.yml, ARTIFACT_NAME: shopify-data, ENC_FILE: shopify.db.enc, DB_FILE: shopify.db }
+        run: scripts/restore_db.sh
+      - name: Restore au PAY DB
+        env: { WORKFLOW_FILE: aupay.yml, ARTIFACT_NAME: aupay-data, ENC_FILE: aupay.db.enc, DB_FILE: aupay.db }
+        run: scripts/restore_db.sh
+      - name: Restore ANA Mall DB
+        env: { WORKFLOW_FILE: anamall.yml, ARTIFACT_NAME: anamall-data, ENC_FILE: anamall.db.enc, DB_FILE: anamall.db }
+        run: scripts/restore_db.sh
+
+      - name: Look up companies in gBizINFO
+        id: enrich
+        timeout-minutes: 330
+        run: |
+          timeout -s INT 19200 shoplist --db gbiz.db gbiz-enrich --limit "$LIMIT" --delay "$DELAY" \
+            --from shops.db:yahoo --from colorme.db:colorme --from shopify.db:shopify --from aupay.db:aupay --from anamall.db:anamall \
+            || [ $? -eq 124 ]
+
+      - name: Export, encrypt
+        if: always() && hashFiles('gbiz.db') != ''
+        run: |
+          mkdir -p out
+          shoplist --db gbiz.db gbiz-export --out gbiz_companies.csv
+          scripts/crypt.sh enc gbiz.db out/gbiz.db.enc
+          scripts/crypt.sh enc gbiz_companies.csv out/gbiz_companies.csv.enc
+          echo '### gBizINFO の進捗' >> "$GITHUB_STEP_SUMMARY"
+          shoplist --db gbiz.db gbiz-export --out /dev/null >> "$GITHUB_STEP_SUMMARY"
+
+      # publicリポジトリのArtifactは誰でもダウンロードできるため、暗号化したものだけを上げる
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: always() && hashFiles('out/gbiz.db.enc') != ''
+        with:
+          name: gbiz-data
+          path: out/
+          retention-days: 90
+
+      - name: Check whether to upload the CSV to S3
+        id: s3
+        if: always() && hashFiles('gbiz_companies.csv') != ''
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_REGION_VAR: ${{ vars.AWS_REGION }}
+        run: |
+          if [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "S3の設定が未設定なので、アップロードしません"; echo "ready=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Configure AWS credentials (OIDC)
+        if: steps.s3.outputs.ready == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload CSV to S3
+        if: steps.s3.outputs.ready == 'true'
+        env:
+          S3_BUCKET: ${{ vars.S3_BUCKET }}
+          S3_PREFIX: ${{ vars.S3_PREFIX }}
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          day=$(date -u +%Y%m%d)
+          for name in "gbiz_companies_${day}.csv" "gbiz_companies_latest.csv"; do
+            aws s3 cp gbiz_companies.csv "s3://${S3_BUCKET}/${prefix}/gbiz/${name}" \
+              --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+          done
+          msg="S3にアップロードしました: ${prefix}/gbiz/gbiz_companies_${day}.csv と gbiz_companies_latest.csv ($(wc -l < gbiz_companies.csv) 行)"
+          echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+      # 連続実行: 未照会の会社が残っていれば、次の実行を起動する。止めたいとき: Disable workflow / 変数 GBIZ_CHAIN を false に
+      - name: Start the next run if companies remain
+        if: >-
+          ${{ !cancelled() && env.CHAIN == 'true' && vars.GBIZ_CHAIN != 'false'
+          && steps.upload.outcome == 'success' && steps.enrich.outcome == 'success' }}
+        run: |
+          left=$(shoplist --db gbiz.db gbiz-enrich --count-only \
+            --from shops.db:yahoo --from colorme.db:colorme --from shopify.db:shopify --from aupay.db:aupay --from anamall.db:anamall | tail -1)
+          if [ "${left:-0}" -gt 0 ]; then
+            msg="未照会 ${left} 社 → 次の実行を起動します"
+            echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            gh workflow run gbiz.yml --ref "$GITHUB_REF_NAME" -f chain=true -f limit="$LIMIT" -f delay="$DELAY"
+          else
+            msg="未照会の会社は残っていません"; echo "$msg"; echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+          fi
