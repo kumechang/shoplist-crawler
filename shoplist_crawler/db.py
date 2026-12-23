@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS search_queries (
     PRIMARY KEY (site, query)
 );
 
+-- 小さな設定・状態(例: 楽天のジャンル確認を、新規店舗が少なくなって止めた日時)
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
 -- gBizINFO で会社名から引いた法人情報(同じ会社を引き直さない)。key = 正規化した社名|都道府県。status: ok / none(一致なし・曖昧)
 CREATE TABLE IF NOT EXISTS gbiz_cache (
     key              TEXT PRIMARY KEY,
@@ -94,8 +100,25 @@ CREATE TABLE IF NOT EXISTS crawl_units (
 """
 
 
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row[0] if row else None
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str | None) -> None:
+    if value is None:
+        conn.execute("DELETE FROM meta WHERE key=?", (key,))
+    else:
+        conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?,?)", (key, value))
+    conn.commit()
 
 
 def _cutoff(days: float) -> str:

@@ -160,3 +160,27 @@ def test_discover_genre_index_seeds_and_reexpand(tmp_path, monkeypatch):
     assert cli.main(args) == 0 and calls == []  # 終わったものはやり直さない
     assert cli.main(args + ["--reexpand"]) == 0  # 入口だけ見直す(下位ジャンルは終わったまま)
     assert "800001" not in calls and "700001" in calls
+
+
+def test_discover_stops_when_new_shops_per_genre_drops(tmp_path, monkeypatch):
+    dbp, done = str(tmp_path / "t.db"), tmp_path / "rakuten.done"
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    monkeypatch.setattr(rakuten, "genre_index", lambda session: [str(900000 + i) for i in range(30)])
+    calls = []
+
+    def genre_page(session, genre):
+        calls.append(genre)
+        i = int(genre) - 900000
+        return ([f"s{i}-{k}" for k in range(5 if i < 6 else 0)], [])  # 最初の6ジャンルだけ新規店舗が多く、あとは0件
+
+    monkeypatch.setattr(rakuten, "genre_page", genre_page)
+    args = ["--db", dbp, "rakuten-discover", "--delay", "0", "--genre-index", "--stop-window", "10", "--done-file", str(done)]
+    assert cli.main(args) == 0
+    conn = db.connect(dbp)
+    assert db.get_meta(conn, "rakuten_discover_stopped") and done.exists()
+    assert len(calls) < 38  # 全ジャンル(入口8+30)を見る前に止まる
+    n = len(calls)
+    done.unlink()
+    assert cli.main(args) == 0 and len(calls) == n and done.exists()  # 止めた直後は、ジャンルのページを取りに行かない
+    # 基準を0にすれば止めずに続きから見る
+    assert cli.main(args + ["--min-new", "0"]) == 0 and len(calls) > n
