@@ -115,7 +115,7 @@ jobs:
         id: fetch
         timeout-minutes: 160
         run: |
-          timeout -s INT 9000 shoplist --db rakuten.db fetch --site rakuten --limit "$LIMIT" || [ $? -eq 124 ]
+          timeout -s INT 9000 shoplist --db rakuten.db fetch --site rakuten --limit "$LIMIT" --backfill inquiryUrl || [ $? -eq 124 ]
 
       # ③ 既存店舗の更新チェック
       - name: "③ Refresh existing shops"
@@ -201,7 +201,7 @@ jobs:
           && steps.fetch.outcome != 'failure'
           && steps.discover.outcome != 'failure' }}
         run: |
-          pending=$(shoplist --db rakuten.db pending-count)
+          pending=$(shoplist --db rakuten.db pending-count --backfill inquiryUrl)
           if [ -f discover.done ]; then discovery="完了"; else discovery="継続中"; fi
           if [ "$pending" -gt 0 ] || [ "$discovery" != "完了" ]; then
             msg="未取得 ${pending} 件 / 発見 ${discovery} → 次の実行を起動します"

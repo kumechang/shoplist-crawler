@@ -22,6 +22,9 @@ GENRE_URL = BASE + "/category/{genre}/"
 INFO_URL = BASE + "/{shop_id}/info.html"
 DEFAULT_DELAY = 3.0  # 2.5秒以上。fetch は最大50%ランダムに上乗せする
 SITE = "rakuten"
+FORM_COLUMN = "お問い合わせフォームURL"
+FORM_URL = "https://ask.step.rakuten.co.jp/inquiry-form/?ms=500&shop_id={num}"
+_FORM_LINK = re.compile(r"ask\.step\.rakuten\.co\.jp/inquiry-form/\?[^\"'\s<>]*?\bshop_id=(\d+)")
 
 # 入口のジャンル(美容・コスメ)
 SEED_GENRES = ["100939", "100944", "100940", "204233", "564517", "100878", "100960", "111787"]
@@ -157,6 +160,9 @@ def parse_info(html: str) -> dict | None:
     mails.sort(key=lambda m: m.lower().startswith(("privacy", "personal", "kojin")))
     if mails:
         seller["contactMail"] = mails[0]
+    # お問い合わせフォーム(ページ内のリンクから店舗番号を取る。無ければ空文字=「調べたが無かった」)
+    fm2 = _FORM_LINK.search(htmlmod.unescape(html))
+    seller["inquiryUrl"] = FORM_URL.format(num=fm2.group(1)) if fm2 else ""
     # ストア名(<title>の「【楽天市場】○○ [会社概要]」)
     tm = _TITLE.search(html)
     if tm:
@@ -193,7 +199,7 @@ def fetch_info(session: requests.Session, shop_id: str) -> FetchResult:
 
 
 def to_sample_row(shop_id: str, seller: dict) -> dict | None:
-    """Yahoo と同じ11列(カテゴリー以外)。除外対象(海外事業者・楽天の代理運営)は None(CSVに出さない)。"""
+    """Yahoo と同じ11列(カテゴリー以外)と、お問い合わせフォームURL。除外対象(海外事業者・楽天の代理運営)は None(CSVに出さない)。"""
     if seller.get("excluded"):
         return None
     post = seller.get("companyPost") or ""
@@ -208,6 +214,7 @@ def to_sample_row(shop_id: str, seller: dict) -> dict | None:
         "運営責任者": seller.get("contactPerson") or "",
         "お問い合わせ電話番号": seller.get("contactTel") or "",
         "お問い合わせメールアドレス": seller.get("contactMail") or "",
+        FORM_COLUMN: seller.get("inquiryUrl") or "",
     })
     del row["カテゴリー"]
     return row

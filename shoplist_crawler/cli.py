@@ -902,7 +902,21 @@ def cmd_fetch(args) -> int:
         return 2
     targets = db.pending_ids(conn, retry_errors=args.retry_errors, limit=args.limit, shard=shard, reparse_below=args.reparse_below)
     print(f"取得対象 {len(targets)} 件" + (f" (シャード {args.shard})" if shard else ""))
-    rc = _run_fetch_loop(conn, targets, _save_new, args.delay if args.delay is not None else default_delay, fetch)
+    save = _save_new
+    if args.backfill and (not args.limit or len(targets) < args.limit):  # 新しい店舗が先。余った枠で取り直す
+        old = db.backfill_ids(conn, args.backfill, limit=args.limit - len(targets) if args.limit else None)
+        print(f"項目「{args.backfill}」の取り直し {len(old)} 件")
+        targets, again = targets + old, set(old)
+
+        def save(conn, sid, r):
+            if sid not in again:
+                return _save_new(conn, sid, r)
+            label = _save_refresh(conn, sid, r)
+            if r.status == "error" and not r.fatal:
+                db.mark_backfilled(conn, sid, args.backfill)
+            return label
+
+    rc = _run_fetch_loop(conn, targets, save, args.delay if args.delay is not None else default_delay, fetch)
     print(db.counts(conn))
     return rc
 
@@ -1137,6 +1151,8 @@ def cmd_gbiz_export(args) -> int:
 def cmd_export(args) -> int:
     conn = db.connect(args.db)
     decorate, extra = None, ()
+    if args.site == "rakuten" and args.format == "sample":
+        extra = (rakuten.FORM_COLUMN,)
     if args.gbiz_csv or args.gbiz:
         if args.format != "sample":
             print("エラー: --gbiz は --format sample のときだけ使えます", file=sys.stderr)
@@ -1145,7 +1161,7 @@ def cmd_export(args) -> int:
             decorate = lambda rows: gbiz.enrich_rows_from_csv(rows, args.gbiz_csv)
         else:
             decorate = lambda rows: gbiz.enrich_rows(rows, conn)
-        extra = tuple(gbiz.COLUMNS)
+        extra = tuple(extra) + tuple(gbiz.COLUMNS)
     if args.caa:
         if args.format != "sample":
             print("エラー: --caa は --format sample のときだけ使えます", file=sys.stderr)
@@ -1214,7 +1230,11 @@ def cmd_sample(args) -> int:
 
 def cmd_pending_count(args) -> int:
     """未取得(まだ会社概要を取得していない)の店舗数だけを表示する。連続実行の判断用。"""
-    print(db.counts(db.connect(args.db))["pending"])
+    conn = db.connect(args.db)
+    n = db.counts(conn)["pending"]
+    if args.backfill:
+        n += len(db.backfill_ids(conn, args.backfill))
+    print(n)
     return 0
 
 
@@ -1463,6 +1483,7 @@ def build_parser() -> argparse.ArgumentParser:
     f.add_argument("--limit", type=int, help="今回取得する最大件数")
     f.add_argument("--retry-errors", action="store_true", help="前回エラーだった店舗も再取得")
     f.add_argument("--reparse-below", type=int, default=0, help="パーサーの版(pv)がこの数より古く、会社名か住所が空の店舗も取り直す(Shopify用)")
+    f.add_argument("--backfill", metavar="項目", help="未取得の店舗のあと、この項目をまだ持たない取得済みの店舗を取り直す(例: inquiryUrl)")
     f.set_defaults(func=cmd_fetch)
 
     r = sub.add_parser("refresh", help="取得から日数が経った店舗を取り直して、変更・閉店を記録する")
@@ -1517,6 +1538,7 @@ def build_parser() -> argparse.ArgumentParser:
     pr.set_defaults(func=cmd_probe)
 
     pc = sub.add_parser("pending-count", help="未取得の店舗数だけを表示する")
+    pc.add_argument("--backfill", metavar="項目", help="この項目をまだ持たない取得済みの店舗も数える")
     pc.set_defaults(func=cmd_pending_count)
 
     s = sub.add_parser("status", help="進捗を表示する")

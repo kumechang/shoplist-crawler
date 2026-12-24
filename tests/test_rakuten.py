@@ -230,3 +230,42 @@ def test_discover_old_stop_record_resumes_and_raised_cap_reexpands(tmp_path, mon
     assert "700000" in calls and len(subs_seen(calls)) == 4000  # 入口を見直して、入りきらなかった分を足す
     calls.clear()
     assert cli.main(base + ["--max-genres", "20000"]) == 0 and calls == []  # 見直しは1回だけ
+
+
+FORM = '<a href="https://ask.step.rakuten.co.jp/inquiry-form/?page=simple-inquiry-top&amp;act=login&amp;ms=500&amp;shop_id=383198">問い合わせ</a>'
+
+
+def test_inquiry_form_url():
+    body = info_page(JP).decode("euc_jp").replace("</body>", FORM + "</body>").encode("euc_jp")
+    s = rakuten.parse_info(rakuten.decode(Resp(body=body)))
+    assert s["inquiryUrl"] == "https://ask.step.rakuten.co.jp/inquiry-form/?ms=500&shop_id=383198"
+    assert rakuten.to_sample_row("x", s)["お問い合わせフォームURL"] == s["inquiryUrl"]
+    assert rakuten.parse_info(rakuten.decode(Resp(body=info_page(JP))))["inquiryUrl"] == ""
+
+
+def test_backfill_after_new_shops(tmp_path, monkeypatch, capsys):
+    dbp, out = str(tmp_path / "t.db"), str(tmp_path / "o.csv")
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    conn = db.connect(dbp)
+    db.add_ids(conn, [("old", ""), ("broken", ""), ("new", "")])
+    for sid in ("old", "broken"):  # 項目を足す前に取得した店舗
+        db.save_result(conn, sid, "ok", {"businessKind": "A", "companyAddress": "東京都千代田区1"}, "")
+    calls = []
+
+    def fetch(session, sid):
+        calls.append(sid)
+        if sid == "broken":
+            return rakuten.FetchResult("error", error="HTTP 500")
+        return rakuten.FetchResult("ok", seller={"businessKind": "A", "companyAddress": "東京都千代田区1", "inquiryUrl": "u-" + sid})
+
+    monkeypatch.setattr(rakuten, "fetch_info", fetch)
+    args = ["--db", dbp, "pending-count", "--backfill", "inquiryUrl"]
+    assert cli.main(args) == 0 and capsys.readouterr().out.strip() == "3"
+    assert cli.main(["--db", dbp, "fetch", "--site", "rakuten", "--delay", "0", "--backfill", "inquiryUrl"]) == 0
+    assert calls[0] == "new" and set(calls) == {"new", "old", "broken"}
+    capsys.readouterr()
+    assert cli.main(args) == 0 and capsys.readouterr().out.strip() == "0"  # 失敗した店舗もくり返さない
+    assert cli.main(["--db", dbp, "export", "--site", "rakuten", "--out", out]) == 0
+    rows = {r["URL"].split("/")[-2]: r for r in csv.DictReader(open(out, encoding="utf-8-sig"))}
+    assert rows["old"]["お問い合わせフォームURL"] == "u-old" and rows["broken"]["お問い合わせフォームURL"] == ""
+    assert rows["broken"]["会社名（商号）"] == "A"  # 失敗しても前の内容は残る

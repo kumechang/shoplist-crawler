@@ -268,6 +268,21 @@ def pending_ids(conn: sqlite3.Connection, *, retry_errors: bool = False, limit: 
     return [r[0] for r in conn.execute(sql)]
 
 
+def backfill_ids(conn: sqlite3.Connection, key: str, *, limit: int | None = None) -> list[str]:
+    """取得済み(ok)で、項目 key をまだ持たない店舗(項目を後から増やしたときの取り直し対象)。取得が古い順。"""
+    sql = "SELECT seller_id FROM sellers WHERE status='ok' AND json_type(raw_json, ?) IS NULL ORDER BY fetched_at, seller_id"
+    if limit:
+        sql += f" LIMIT {int(limit)}"
+    return [r[0] for r in conn.execute(sql, (f"$.{key}",))]
+
+
+def mark_backfilled(conn: sqlite3.Connection, seller_id: str, key: str) -> None:
+    """取り直しに失敗した店舗にも空の項目を入れて、毎回くり返さないようにする(更新チェックで再取得される)。"""
+    conn.execute("UPDATE sellers SET raw_json = json_insert(raw_json, ?, '') WHERE seller_id=? AND raw_json IS NOT NULL",
+                 (f"$.{key}", seller_id))
+    conn.commit()
+
+
 def save_result(conn: sqlite3.Connection, seller_id: str, status: str, seller: dict | None, error: str) -> None:
     conn.execute(
         "UPDATE sellers SET fetched_at=?, status=?, error=?, raw_json=? WHERE seller_id=?",
