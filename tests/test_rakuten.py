@@ -162,25 +162,71 @@ def test_discover_genre_index_seeds_and_reexpand(tmp_path, monkeypatch):
     assert "800001" not in calls and "700001" in calls
 
 
-def test_discover_stops_when_new_shops_per_genre_drops(tmp_path, monkeypatch):
-    dbp, done = str(tmp_path / "t.db"), tmp_path / "rakuten.done"
+def fake_genres(monkeypatch, calls, subs=40, rich=6):
+    """入口 700000 に下位ジャンル subs 個。最初の rich 個だけ新規店舗が5件、あとは0件。"""
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
-    monkeypatch.setattr(rakuten, "genre_index", lambda session: [str(900000 + i) for i in range(30)])
-    calls = []
+    monkeypatch.setattr(rakuten, "genre_index", lambda session: ["700000"])
 
     def genre_page(session, genre):
         calls.append(genre)
+        if genre == "700000":
+            return (["root"], [str(900000 + i) for i in range(subs)])
+        if not genre.startswith("9"):
+            return ([], [])
         i = int(genre) - 900000
-        return ([f"s{i}-{k}" for k in range(5 if i < 6 else 0)], [])  # 最初の6ジャンルだけ新規店舗が多く、あとは0件
+        return ([f"s{i}-{k}" for k in range(5 if i < rich else 0)], [])
 
     monkeypatch.setattr(rakuten, "genre_page", genre_page)
+
+
+def subs_seen(calls):
+    return [g for g in calls if g.startswith("9")]
+
+
+def test_discover_stops_when_new_shops_per_genre_drops(tmp_path, monkeypatch):
+    dbp, done, calls = str(tmp_path / "t.db"), tmp_path / "rakuten.done", []
+    fake_genres(monkeypatch, calls)
     args = ["--db", dbp, "rakuten-discover", "--delay", "0", "--genre-index", "--stop-window", "10", "--done-file", str(done)]
     assert cli.main(args) == 0
     conn = db.connect(dbp)
-    assert db.get_meta(conn, "rakuten_discover_stopped") and done.exists()
-    assert len(calls) < 38  # 全ジャンル(入口8+30)を見る前に止まる
-    n = len(calls)
+    assert db.get_meta(conn, "rakuten_discover_stopped").endswith("|10") and done.exists()
+    n = len(subs_seen(calls))
+    assert 10 <= n < 40  # 全部を見る前に止まる(入口ジャンルは数えない)
+    calls.clear()
     done.unlink()
-    assert cli.main(args) == 0 and len(calls) == n and done.exists()  # 止めた直後は、ジャンルのページを取りに行かない
-    # 基準を0にすれば止めずに続きから見る
-    assert cli.main(args + ["--min-new", "0"]) == 0 and len(calls) > n
+    assert cli.main(args) == 0 and calls == [] and done.exists()  # 止めた直後は、ジャンルのページを取りに行かない
+    # 判定のジャンル数を広げると、続きから確認を再開する
+    wide = args[:]
+    wide[wide.index("10")] = "20"
+    assert cli.main(wide) == 0
+    assert len(subs_seen(calls)) == 20 and not set(subs_seen(calls)) & {str(900000 + i) for i in range(n)}
+
+
+def test_discover_stop_window_carries_over_runs(tmp_path, monkeypatch):
+    dbp, calls = str(tmp_path / "t.db"), []
+    fake_genres(monkeypatch, calls, rich=0)
+    conn = db.connect(dbp)
+    db.set_meta(conn, "rakuten_recent_new", ",".join(["0"] * 9))  # 前の実行の分
+    assert cli.main(["--db", dbp, "rakuten-discover", "--delay", "0", "--genre-index", "--stop-window", "10"]) == 0
+    assert len(subs_seen(calls)) == 1
+
+
+def test_discover_old_stop_record_resumes_and_raised_cap_reexpands(tmp_path, monkeypatch):
+    dbp, calls = str(tmp_path / "t.db"), []
+    fake_genres(monkeypatch, calls, subs=4000, rich=0)
+    base = ["--db", dbp, "rakuten-discover", "--delay", "0", "--genre-index", "--min-new", "0", "--max-minutes", "0"]
+    args = base + ["--max-genres", "3000"]
+    conn = db.connect(dbp)
+    db.add_queries(conn, rakuten.SITE, ["700000"], seed=True)
+    db.save_query(conn, rakuten.SITE, "700000", 1, 1, True)
+    db.add_queries(conn, rakuten.SITE, [str(800000 + i) for i in range(2999)])  # 前の上限(3000)に達している
+    conn.execute("UPDATE search_queries SET done_at=?, pages_done=1 WHERE query LIKE '8%'", (db.now_iso(),))
+    conn.commit()
+    db.set_meta(conn, "rakuten_discover_stopped", db.now_iso())  # 以前の形式(日時だけ=50)
+    assert cli.main(["--db", dbp, "rakuten-discover", "--delay", "0"]) == 0  # 200に広がったので再開(上限は200=3000以下なので見直さない)
+    assert "700000" not in calls and db.get_meta(conn, "rakuten_discover_stopped") is None
+    calls.clear()
+    assert cli.main(base + ["--max-genres", "20000"]) == 0
+    assert "700000" in calls and len(subs_seen(calls)) == 4000  # 入口を見直して、入りきらなかった分を足す
+    calls.clear()
+    assert cli.main(base + ["--max-genres", "20000"]) == 0 and calls == []  # 見直しは1回だけ

@@ -317,20 +317,31 @@ def cmd_rakuten_discover(args) -> int:
     db.add_queries(conn, rakuten.SITE, seeds, seed=True)
     # 前に「新規店舗が少なくなった」ので止めていて、まだ recrawl 日数が経っていなければ、ジャンルの確認は飛ばす
     stopped = db.get_meta(conn, "rakuten_discover_stopped")
-    if stopped and args.min_new and args.recrawl_days and stopped >= db._cutoff(args.recrawl_days) and not args.reexpand:
-        print(f"ジャンルの確認は、{stopped[:10]} に新規店舗が少なくなって止めています({args.recrawl_days:g}日後に、また確認します)")
-        if args.done_file:
-            with open(args.done_file, "w", encoding="utf-8") as f:
-                f.write("done\n")
-        return 0
     if stopped:
+        when, _, window = stopped.partition("|")  # 値は「日時|そのときの判定ジャンル数」(以前の記録は日時だけ=50)
+        if (args.min_new and args.recrawl_days and when >= db._cutoff(args.recrawl_days) and not args.reexpand
+                and int(window or 50) >= args.stop_window):
+            print(f"ジャンルの確認は、{when[:10]} に新規店舗が少なくなって止めています({args.recrawl_days:g}日後に、また確認します)")
+            if args.done_file:
+                with open(args.done_file, "w", encoding="utf-8") as f:
+                    f.write("done\n")
+            return 0
         db.set_meta(conn, "rakuten_discover_stopped", None)
+        db.set_meta(conn, "rakuten_recent_new", None)
+    # ジャンル数の上限を上げたとき、前の上限で下位ジャンルが入りきらなかったなら、入口ジャンルを1回だけ見直す
+    previous_cap = int(db.get_meta(conn, "rakuten_max_genres") or 3000)
+    if args.max_genres > previous_cap:
+        if db.query_progress(conn, rakuten.SITE)[0] >= previous_cap:
+            print(f"ジャンル数の上限を {previous_cap} から {args.max_genres} に上げたので、入りきらなかった下位ジャンルを足し直します")
+            args.reexpand = True
+        db.set_meta(conn, "rakuten_max_genres", str(args.max_genres))
     if args.reexpand:  # 入口ジャンルをもう一度見て、下位ジャンルを(上限まで)足し直す
         conn.execute("UPDATE search_queries SET done_at=NULL, pages_done=0 WHERE site=? AND seed=1", (rakuten.SITE,))
         conn.commit()
     seed_set = set(seeds)
     new_total, pages = 0, 0
-    recent: list[int] = []  # 直近のジャンルごとの新規店舗数(止める判断用)
+    # 直近の下位ジャンルごとの新規店舗数(止める判断用。実行をまたいで引き継ぐ。入口ジャンルは数えない)
+    recent = [int(n) for n in (db.get_meta(conn, "rakuten_recent_new") or "").split(",") if n][-args.stop_window:]
     while True:
         if deadline and time.monotonic() > deadline:
             print(f"時間切れのため中断します(進捗は保存済み)。今回の新規店舗 {new_total} 件 / {pages} ジャンル")
@@ -338,7 +349,7 @@ def cmd_rakuten_discover(args) -> int:
         if args.min_new and len(recent) >= args.stop_window:
             avg = sum(recent[-args.stop_window:]) / args.stop_window
             if avg < args.min_new:
-                db.set_meta(conn, "rakuten_discover_stopped", db.now_iso())
+                db.set_meta(conn, "rakuten_discover_stopped", f"{db.now_iso()}|{args.stop_window}")
                 print(f"直近{args.stop_window}ジャンルの新規店舗が平均 {avg:.1f} 件(基準 {args.min_new:g} 件未満)になったので、ジャンルの確認を止めます。今回の新規店舗 {new_total} 件 / {pages} ジャンル")
                 if args.done_file:
                     with open(args.done_file, "w", encoding="utf-8") as f:
@@ -360,7 +371,9 @@ def cmd_rakuten_discover(args) -> int:
         pages += 1
         new = db.add_ids(conn, [(s, "") for s in shops])
         new_total += new
-        recent.append(new)
+        if genre not in seed_set:
+            recent = (recent + [new])[-args.stop_window:]
+            db.set_meta(conn, "rakuten_recent_new", ",".join(map(str, recent)))
         added = 0
         if genre in seed_set:  # 入口ジャンルの下位だけ足す(さらに下へは広げない)
             total_genres, _ = db.query_progress(conn, rakuten.SITE)
@@ -1313,7 +1326,7 @@ def build_parser() -> argparse.ArgumentParser:
     rk.add_argument("--delay", type=float, default=rakuten.DEFAULT_DELAY, help="リクエスト間隔(秒。最大50%%上乗せ)")
     rk.add_argument("--max-minutes", type=float, help="この時間で中断(再実行で続きから)")
     rk.add_argument("--min-new", type=float, default=3.0, help="直近のジャンルの、1ジャンルあたりの新規店舗が平均でこの件数を下回ったら、ジャンルの確認を止める (default: 3, 0=止めない)")
-    rk.add_argument("--stop-window", type=int, default=50, help="止める判断に使う、直近のジャンル数 (default: 50)")
+    rk.add_argument("--stop-window", type=int, default=200, help="止める判断に使う、直近の下位ジャンル数 (default: 200)")
     rk.add_argument("--max-genres", type=int, default=200, help="確認するジャンル数の安全上限(入口ジャンルを含む)。ふつうは --min-new で止まる (default: 200)")
     rk.add_argument("--genre", action="append", help="入口ジャンルIDを足す(複数指定可)")
     rk.add_argument("--genre-index", action="store_true", help="ジャンル一覧ページ(/category/)の全ジャンルを入口にする(大規模に集めるとき)")
