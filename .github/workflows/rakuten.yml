@@ -20,7 +20,7 @@ on:
         type: string
         default: "120"
       max_genres:
-        description: "確認するジャンル数の安全上限(入口を含む)。ふつうは「直近200ジャンルの新規店舗が平均3件未満」で止まる。動作確認では10など小さくする"
+        description: "確認するジャンル数の安全上限(入口を含む)。ふつうは「直近200ジャンルの新規店舗が平均2件未満」で止まる。動作確認では10など小さくする"
         type: string
         default: "20000"
       reexpand:
@@ -44,7 +44,7 @@ on:
         type: string
         default: "30"
       force_s3_upload:
-        description: "取得が終わっていなくても、いまのCSVをS3にアップロードする(動作確認用)"
+        description: "(使っていません。いまは毎回アップロードします)"
         type: boolean
         default: false
 
@@ -147,7 +147,7 @@ jobs:
           path: out/
           retention-days: 90
 
-      # 取得が終わったら(未取得0 かつ 発見が完了)、CSVをS3にアップロードする。
+      # 毎回の実行の終わりに、その時点のCSVをS3にアップロードする(取得の途中でも上げる)。
       # リポジトリ変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET(任意: S3_PREFIX)が未設定なら、何もしない。
       # 認証はOIDC(長期のアクセスキーは使わない)。CSVには個人情報が含まれるので、バケットは非公開にすること。
       - name: Check whether to upload the CSV to S3
@@ -157,12 +157,10 @@ jobs:
           S3_BUCKET: ${{ vars.S3_BUCKET }}
           AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
           AWS_REGION_VAR: ${{ vars.AWS_REGION }}
-          FORCE: ${{ inputs.force_s3_upload }}
         run: |
           ready=false
           if [ -n "$S3_BUCKET" ] && [ -n "$AWS_ROLE_ARN" ] && [ -n "$AWS_REGION_VAR" ]; then
-            pending=$(shoplist --db rakuten.db pending-count)
-            if [ "$FORCE" = "true" ] || { [ -f discover.done ] && [ "$pending" -eq 0 ]; }; then ready=true; fi
+            ready=true  # ジャンルの確認と取得が長く続くので、毎回その時点のCSVを上げる
           else
             echo "S3の設定(変数 AWS_ROLE_ARN / AWS_REGION / S3_BUCKET)が未設定なので、アップロードしません"
           fi

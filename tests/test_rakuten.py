@@ -189,7 +189,7 @@ def test_discover_stops_when_new_shops_per_genre_drops(tmp_path, monkeypatch):
     args = ["--db", dbp, "rakuten-discover", "--delay", "0", "--genre-index", "--stop-window", "10", "--done-file", str(done)]
     assert cli.main(args) == 0
     conn = db.connect(dbp)
-    assert db.get_meta(conn, "rakuten_discover_stopped").endswith("|10") and done.exists()
+    assert db.get_meta(conn, "rakuten_discover_stopped").endswith("|10|2") and done.exists()
     n = len(subs_seen(calls))
     assert 10 <= n < 40  # 全部を見る前に止まる(入口ジャンルは数えない)
     calls.clear()
@@ -269,3 +269,16 @@ def test_backfill_after_new_shops(tmp_path, monkeypatch, capsys):
     rows = {r["URL"].split("/")[-2]: r for r in csv.DictReader(open(out, encoding="utf-8-sig"))}
     assert rows["old"]["お問い合わせフォームURL"] == "u-old" and rows["broken"]["お問い合わせフォームURL"] == ""
     assert rows["broken"]["会社名（商号）"] == "A"  # 失敗しても前の内容は残る
+
+
+def test_discover_lower_threshold_resumes(tmp_path, monkeypatch):
+    dbp, calls = str(tmp_path / "t.db"), []
+    fake_genres(monkeypatch, calls, rich=0)
+    conn = db.connect(dbp)
+    args = ["--db", dbp, "rakuten-discover", "--delay", "0", "--genre-index", "--stop-window", "10"]
+    db.set_meta(conn, "rakuten_discover_stopped", db.now_iso() + "|10")  # 以前の形式(基準は3件)
+    assert cli.main(args + ["--min-new", "3"]) == 0 and calls == []
+    assert cli.main(args + ["--min-new", "2"]) == 0 and len(subs_seen(calls)) == 10  # 基準を下げると再開
+    assert db.get_meta(conn, "rakuten_discover_stopped").endswith("|10|2")
+    calls.clear()
+    assert cli.main(args + ["--min-new", "2"]) == 0 and calls == []

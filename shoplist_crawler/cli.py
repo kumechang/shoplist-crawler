@@ -318,9 +318,10 @@ def cmd_rakuten_discover(args) -> int:
     # 前に「新規店舗が少なくなった」ので止めていて、まだ recrawl 日数が経っていなければ、ジャンルの確認は飛ばす
     stopped = db.get_meta(conn, "rakuten_discover_stopped")
     if stopped:
-        when, _, window = stopped.partition("|")  # 値は「日時|そのときの判定ジャンル数」(以前の記録は日時だけ=50)
+        # 値は「日時|そのときの判定ジャンル数|基準の件数」(以前の記録は、日時だけ=50・3件)
+        when, window, threshold = (stopped.split("|") + ["", ""])[:3]
         if (args.min_new and args.recrawl_days and when >= db._cutoff(args.recrawl_days) and not args.reexpand
-                and int(window or 50) >= args.stop_window):
+                and int(window or 50) >= args.stop_window and float(threshold or 3) <= args.min_new):
             print(f"ジャンルの確認は、{when[:10]} に新規店舗が少なくなって止めています({args.recrawl_days:g}日後に、また確認します)")
             if args.done_file:
                 with open(args.done_file, "w", encoding="utf-8") as f:
@@ -349,7 +350,7 @@ def cmd_rakuten_discover(args) -> int:
         if args.min_new and len(recent) >= args.stop_window:
             avg = sum(recent[-args.stop_window:]) / args.stop_window
             if avg < args.min_new:
-                db.set_meta(conn, "rakuten_discover_stopped", f"{db.now_iso()}|{args.stop_window}")
+                db.set_meta(conn, "rakuten_discover_stopped", f"{db.now_iso()}|{args.stop_window}|{args.min_new:g}")
                 print(f"直近{args.stop_window}ジャンルの新規店舗が平均 {avg:.1f} 件(基準 {args.min_new:g} 件未満)になったので、ジャンルの確認を止めます。今回の新規店舗 {new_total} 件 / {pages} ジャンル")
                 if args.done_file:
                     with open(args.done_file, "w", encoding="utf-8") as f:
@@ -1345,7 +1346,7 @@ def build_parser() -> argparse.ArgumentParser:
     rk = sub.add_parser("rakuten-discover", help="楽天市場のジャンルページから店舗IDを集める")
     rk.add_argument("--delay", type=float, default=rakuten.DEFAULT_DELAY, help="リクエスト間隔(秒。最大50%%上乗せ)")
     rk.add_argument("--max-minutes", type=float, help="この時間で中断(再実行で続きから)")
-    rk.add_argument("--min-new", type=float, default=3.0, help="直近のジャンルの、1ジャンルあたりの新規店舗が平均でこの件数を下回ったら、ジャンルの確認を止める (default: 3, 0=止めない)")
+    rk.add_argument("--min-new", type=float, default=2.0, help="直近のジャンルの、1ジャンルあたりの新規店舗が平均でこの件数を下回ったら、ジャンルの確認を止める (default: 2, 0=止めない)")
     rk.add_argument("--stop-window", type=int, default=200, help="止める判断に使う、直近の下位ジャンル数 (default: 200)")
     rk.add_argument("--max-genres", type=int, default=200, help="確認するジャンル数の安全上限(入口ジャンルを含む)。ふつうは --min-new で止まる (default: 200)")
     rk.add_argument("--genre", action="append", help="入口ジャンルIDを足す(複数指定可)")
