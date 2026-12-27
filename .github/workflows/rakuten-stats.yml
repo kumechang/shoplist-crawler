@@ -1,0 +1,29 @@
+name: rakuten-stats
+
+# 楽天の収集DB(暗号化)を読んで、メール・問い合わせフォームがある店舗の割合を出す。ログには件数だけを出す。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  stats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Restore Rakuten DB
+        env: { WORKFLOW_FILE: rakuten.yml, ARTIFACT_NAME: rakuten-data, ENC_FILE: rakuten.db.enc, DB_FILE: rakuten.db }
+        run: scripts/restore_db.sh
+      - run: shoplist --db rakuten.db contact-stats | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1149,6 +1149,39 @@ def cmd_gbiz_export(args) -> int:
     return 0
 
 
+def cmd_contact_stats(args) -> int:
+    """楽天: メールと問い合わせフォームがある店舗の割合を表示する(件数だけ。値は出さない)。
+    フォームは、項目を足したあとに取得した(確認した)店舗だけを母数にする。"""
+    conn = db.connect(args.db)
+    total = checked = mail = form = mail_c = both = only_mail = only_form = neither = 0
+    for (raw,) in conn.execute("SELECT raw_json FROM sellers WHERE status='ok'"):
+        s = json.loads(raw)
+        if s.get("excluded"):
+            continue
+        total += 1
+        m = bool(s.get("contactMail"))
+        mail += m
+        if "inquiryUrl" not in s:
+            continue
+        f = bool(s.get("inquiryUrl"))
+        checked += 1
+        mail_c += m
+        form += f
+        both += m and f
+        only_mail += m and not f
+        only_form += f and not m
+        neither += not m and not f
+
+    def pct(n, d):
+        return f"{n} 件 ({n / d * 100:.1f}%)" if d else f"{n} 件"
+
+    print(f"CSVの対象 {total} 店舗 / メールあり {pct(mail, total)}")
+    print(f"フォームURLの確認が済んだ {checked} 店舗の内訳:")
+    print(f"  メールあり {pct(mail_c, checked)} / フォームあり {pct(form, checked)}")
+    print(f"  両方 {pct(both, checked)} / メールだけ {pct(only_mail, checked)} / フォームだけ {pct(only_form, checked)} / どちらもなし {pct(neither, checked)}")
+    return 0
+
+
 def cmd_export(args) -> int:
     conn = db.connect(args.db)
     decorate, extra = None, ()
@@ -1537,6 +1570,9 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--delay", type=float, default=3.0, help="URLごとの間隔(秒)")
     pr.add_argument("--timeout", type=float, default=30.0)
     pr.set_defaults(func=cmd_probe)
+
+    cs = sub.add_parser("contact-stats", help="楽天: メール・問い合わせフォームがある店舗の割合(件数だけ)")
+    cs.set_defaults(func=cmd_contact_stats)
 
     pc = sub.add_parser("pending-count", help="未取得の店舗数だけを表示する")
     pc.add_argument("--backfill", metavar="項目", help="この項目をまだ持たない取得済みの店舗も数える")

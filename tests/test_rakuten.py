@@ -282,3 +282,17 @@ def test_discover_lower_threshold_resumes(tmp_path, monkeypatch):
     assert db.get_meta(conn, "rakuten_discover_stopped").endswith("|10|2")
     calls.clear()
     assert cli.main(args + ["--min-new", "2"]) == 0 and calls == []
+
+
+def test_contact_stats_counts_only(tmp_path, capsys):
+    dbp = str(tmp_path / "t.db")
+    conn = db.connect(dbp)
+    rows = {"a": {"contactMail": "x@example.jp", "inquiryUrl": "u"}, "b": {"inquiryUrl": "u"}, "c": {"inquiryUrl": ""},
+            "d": {"contactMail": "y@example.jp"}, "e": {"excluded": "overseas", "inquiryUrl": "u"}}
+    db.add_ids(conn, [(k, "") for k in rows])
+    for k, v in rows.items():
+        db.save_result(conn, k, "ok", v, "")
+    assert cli.main(["--db", dbp, "contact-stats"]) == 0
+    out = capsys.readouterr().out
+    assert "CSVの対象 4 店舗 / メールあり 2 件 (50.0%)" in out
+    assert "フォームあり 2 件 (66.7%)" in out and "どちらもなし 1 件" in out and "example" not in out
