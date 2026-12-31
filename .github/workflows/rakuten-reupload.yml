@@ -1,0 +1,58 @@
+name: rakuten-reupload
+
+# 直近の rakuten の実行で保存したDB(Artifact)から、楽天のCSVを作り直して S3 にアップロードし直す(取得は行わない)。
+# CSVの作り方を直したあとや、S3のCSVの形が崩れたときに、次の実行を待たずに直すための手動ワークフロー。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read # 前回のArtifactのダウンロードのため
+  id-token: write # AWS(S3)へのOIDC接続のため
+
+# rakuten の実行中でも動かせるよう、別のグループにする(DBは読むだけで、書き戻さない)
+concurrency:
+  group: rakuten-reupload
+  cancel-in-progress: false
+
+jobs:
+  reupload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DB_PASSPHRASE: ${{ secrets.DB_PASSPHRASE }}
+      WORKFLOW_FILE: rakuten.yml
+      ARTIFACT_NAME: rakuten-data
+      ENC_FILE: rakuten.db.enc
+      DB_FILE: rakuten.db
+      S3_BUCKET: ${{ vars.S3_BUCKET }}
+      S3_PREFIX: ${{ vars.S3_PREFIX }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install .
+      - name: Restore DB from the latest rakuten run
+        run: scripts/restore_db.sh
+      - name: Export CSV (1 row per shop)
+        run: |
+          test -f rakuten.db
+          shoplist --db rakuten.db export --site rakuten --join-categories --out rakuten.csv
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Upload CSV to S3
+        run: |
+          prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
+          day=$(date -u +%Y%m%d)
+          scripts/flag_csv.sh rakuten rakuten.db rakuten.csv --join-categories
+          for name in "rakuten_${day}.csv" "rakuten_latest.csv"; do
+            aws s3 cp rakuten.csv "s3://${S3_BUCKET}/${prefix}/rakuten/${name}" \
+              --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
+          done
+          echo "S3にアップロードしました: ${prefix}/rakuten/rakuten_${day}.csv と rakuten_latest.csv ($(wc -l < rakuten.csv) 行)"
