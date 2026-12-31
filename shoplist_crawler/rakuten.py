@@ -82,6 +82,64 @@ def parse_genre(html: str) -> tuple[list[str], list[str]]:
 
 GENRE_INDEX_URL = BASE + "/category/"
 
+# ジャンル一覧ページ(/category/)の構造: 第1階層は <a class="gtc-genreUnit__link">…<div class="gtc-genreUnit__title">名前</div></a>、
+# その下の第2階層は <a class="gtc-genreUnit__itemLink">名前</a>(直前の第1階層の子)
+_TREE = re.compile(
+    r'<a[^>]*href="[^"]*?/category/(\d+)/?"[^>]*class="gtc-genreUnit__link"[^>]*>(.*?)</a>'
+    r'|<a[^>]*href="[^"]*?/category/(\d+)/?"[^>]*class="gtc-genreUnit__itemLink"[^>]*>(.*?)</a>',
+    re.S,
+)
+_TITLE_DIV = re.compile(r'<div[^>]*class="gtc-genreUnit__title"[^>]*>(.*?)</div>', re.S)
+_TAGS = re.compile(r"<[^>]+>")
+_PAGE_TITLE = re.compile(r"<title>\s*【楽天市場】\s*(.*?)\s*の通販", re.S)
+
+
+def _text(frag: str) -> str:
+    return re.sub(r"\s+", " ", htmlmod.unescape(_TAGS.sub("", frag))).strip()
+
+
+def parse_genre_tree(html: str) -> dict[str, str]:
+    """ジャンル一覧ページから ジャンルID → 名前 を返す。第1階層は「名前」、第2階層は「第1階層の名前/名前」。"""
+    labels: dict[str, str] = {}
+    top = ""
+    for m in _TREE.finditer(html):
+        if m.group(1):  # 第1階層
+            t = _TITLE_DIV.search(m.group(2))
+            name = _text(t.group(1)) if t else _text(m.group(2))
+            if name:
+                top = name
+                labels.setdefault(m.group(1), name)
+        elif top:
+            name = _text(m.group(4))
+            if name:
+                labels.setdefault(m.group(3), f"{top}/{name}")
+    return labels
+
+
+def parse_page_title(html: str) -> str:
+    """ジャンルページのタイトル(【楽天市場】○○の通販)から ○○ を返す。読めなければ空。"""
+    m = _PAGE_TITLE.search(html)
+    return _text(m.group(1)) if m else ""
+
+
+def genre_index_full(session: requests.Session) -> tuple[list[str], dict[str, str]]:
+    """ジャンル一覧ページの (ジャンルIDの一覧, ジャンルID → 名前)。"""
+    resp = get_with_retry(session, GENRE_INDEX_URL)
+    if resp.status_code != 200:
+        raise DiscoverError(f"HTTP {resp.status_code}", resp.status_code)
+    html = decode(resp)
+    return parse_genre(html)[1], parse_genre_tree(html)
+
+
+def genre_page_full(session: requests.Session, genre: str) -> tuple[list[str], list[str], str]:
+    """(店舗IDの一覧, 下位ジャンルIDの一覧, ページのタイトルのジャンル名)。"""
+    resp = get_with_retry(session, GENRE_URL.format(genre=genre))
+    if resp.status_code != 200:
+        raise DiscoverError(f"HTTP {resp.status_code}", resp.status_code)
+    html = decode(resp)
+    shops, genres = parse_genre(html)
+    return shops, genres, parse_page_title(html)
+
 
 def genre_index(session: requests.Session) -> list[str]:
     """ジャンル一覧ページ(/category/)に載っている、楽天全体のジャンルIDを返す。"""

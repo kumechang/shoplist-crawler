@@ -305,7 +305,10 @@ def cmd_rakuten_discover(args) -> int:
     seeds = list(rakuten.SEED_GENRES) + list(args.genre or [])
     if args.genre_index:  # 楽天全体のジャンルを入口にする(ジャンル一覧ページ1枚)
         try:
-            seeds += rakuten.genre_index(session)
+            index_ids, index_labels = rakuten.genre_index_full(session)
+            seeds += index_ids
+            db.set_genre_labels(conn, index_labels, overwrite=True)
+            print(f"ジャンル一覧: {len(index_ids)} ジャンル / 名前を読めたもの {len(index_labels)}")
         except rakuten.DiscoverError as e:
             print(f"ジャンル一覧でエラー: {e}", file=sys.stderr)
             return 3 if e.status in (403, 429, 503) else 1
@@ -315,9 +318,20 @@ def cmd_rakuten_discover(args) -> int:
         time.sleep(args.delay)
     seeds = list(dict.fromkeys(seeds))
     db.add_queries(conn, rakuten.SITE, seeds, seed=True)
+    # ジャンルの付け直し(--relabel): すべてのジャンルのページを見直して、店舗にジャンル(カテゴリー)を付ける。
+    # 状態は meta の rakuten_relabel(running / done)。running の間は、次の実行(--relabel なし)でも続きから進める
+    relabel = db.get_meta(conn, "rakuten_relabel")
+    if args.relabel and relabel != "running":
+        conn.execute("UPDATE search_queries SET done_at=NULL, pages_done=0 WHERE site=?", (rakuten.SITE,))
+        conn.commit()
+        db.set_meta(conn, "rakuten_relabel", "running")
+        db.set_meta(conn, "rakuten_discover_stopped", None)
+        relabel = "running"
+        print("ジャンルの付け直しを始めます(すべてのジャンルのページをもう一度見ます)")
+    relabeling = relabel == "running"
     # 前に「新規店舗が少なくなった」ので止めていて、まだ recrawl 日数が経っていなければ、ジャンルの確認は飛ばす
     stopped = db.get_meta(conn, "rakuten_discover_stopped")
-    if stopped:
+    if stopped and not relabeling:
         # 値は「日時|そのときの判定ジャンル数|基準の件数」(以前の記録は、日時だけ=50・3件)
         when, window, threshold = (stopped.split("|") + ["", ""])[:3]
         if (args.min_new and args.recrawl_days and when >= db._cutoff(args.recrawl_days) and not args.reexpand
@@ -347,7 +361,7 @@ def cmd_rakuten_discover(args) -> int:
         if deadline and time.monotonic() > deadline:
             print(f"時間切れのため中断します(進捗は保存済み)。今回の新規店舗 {new_total} 件 / {pages} ジャンル")
             return 0
-        if args.min_new and len(recent) >= args.stop_window:
+        if args.min_new and not relabeling and len(recent) >= args.stop_window:
             avg = sum(recent[-args.stop_window:]) / args.stop_window
             if avg < args.min_new:
                 db.set_meta(conn, "rakuten_discover_stopped", f"{db.now_iso()}|{args.stop_window}|{args.min_new:g}")
@@ -362,7 +376,7 @@ def cmd_rakuten_discover(args) -> int:
             break
         genre = nxt[0]
         try:
-            shops, genres = rakuten.genre_page(session, genre)
+            shops, genres, page_label = rakuten.genre_page_full(session, genre)
         except rakuten.DiscoverError as e:
             print(f"ジャンル {genre} でエラー: {e}", file=sys.stderr)
             return 3 if e.status in (403, 429, 503) else 1
@@ -372,6 +386,15 @@ def cmd_rakuten_discover(args) -> int:
         pages += 1
         new = db.add_ids(conn, [(s, "") for s in shops])
         new_total += new
+        # 店舗にジャンル(カテゴリー)を付ける。名前は一覧ページから。一覧に無いジャンルは、ページのタイトルか、見つけた親のジャンルの名前
+        label = db.get_genre_label(conn, genre)
+        if not label and page_label:
+            label = page_label
+            db.set_genre_labels(conn, {genre: label})
+        if label and shops:
+            db.add_seller_categories(conn, [(sid, label) for sid in shops])
+        if label and genre in seed_set:  # 入口の下位のジャンル(一覧に無いもの)は、親と同じ名前にする
+            db.set_genre_labels(conn, {g: label for g in genres if g not in seed_set})
         if genre not in seed_set:
             recent = (recent + [new])[-args.stop_window:]
             db.set_meta(conn, "rakuten_recent_new", ",".join(map(str, recent)))
@@ -385,6 +408,9 @@ def cmd_rakuten_discover(args) -> int:
         db.save_query(conn, rakuten.SITE, genre, len(shops), 1, True)
         print(f"ジャンル {genre}: 店舗 {len(shops)} / 新規 {new} / 下位ジャンル追加 {added}", flush=True)
         time.sleep(args.delay + random.random() * args.delay * 0.5)
+    if relabeling:
+        db.set_meta(conn, "rakuten_relabel", "done")
+        print("ジャンルの付け直しが完了しました")
     if args.done_file:
         with open(args.done_file, "w", encoding="utf-8") as f:
             f.write("done\n")
@@ -1204,7 +1230,7 @@ def cmd_export(args) -> int:
         prev = decorate
         decorate = (lambda rows: caa.flag_rows(prev(rows) if prev else rows, index))
         extra = tuple(extra) + (caa.FLAG_COLUMN, caa.FLAG_SOURCE_COLUMN)
-    n = db.export_csv(conn, args.out, args.format, args.include_closed, _site(args)[2], decorate, extra)
+    n = db.export_csv(conn, args.out, args.format, args.include_closed, _site(args)[2], decorate, extra, args.join_categories)
     print(f"{n} 件を {args.out} に出力しました")
     return 0
 
@@ -1384,6 +1410,7 @@ def build_parser() -> argparse.ArgumentParser:
     rk.add_argument("--max-genres", type=int, default=200, help="確認するジャンル数の安全上限(入口ジャンルを含む)。ふつうは --min-new で止まる (default: 200)")
     rk.add_argument("--genre", action="append", help="入口ジャンルIDを足す(複数指定可)")
     rk.add_argument("--genre-index", action="store_true", help="ジャンル一覧ページ(/category/)の全ジャンルを入口にする(大規模に集めるとき)")
+    rk.add_argument("--relabel", action="store_true", help="すべてのジャンルのページを見直して、店舗にジャンル(カテゴリー)を付ける。始めたあとは --relabel なしの実行でも続きから進み、止める基準(--min-new)は使わない")
     rk.add_argument("--reexpand", action="store_true", help="入口ジャンルを見直して、下位ジャンルを足し直す(--max-genres を増やしたあとに1回)")
     rk.add_argument("--recrawl-days", type=float, default=30, help="確認してからこの日数が経ったジャンルは、やり直す (default: 30, 0=やり直さない)")
     rk.add_argument("--done-file", help="すべてのジャンルの確認が終わったときだけ、このファイルを作る")
@@ -1556,6 +1583,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="sample=指定の列(店舗×カテゴリーごとに1行) / full=全項目(1店舗1行)")
     e.add_argument("--site", choices=("yahoo", "anamall", "aupay", "rakuten", "colorme", "base", "shopify", "wix"), default="yahoo", help="CSVを作るモール (default: yahoo)")
     e.add_argument("--include-closed", action="store_true", help="閉店・削除を検出した店舗(最後に取れた内容)も出力に含める")
+    e.add_argument("--join-categories", action="store_true", help="店舗ごとに1行にして、カテゴリーを「 | 」でつなぐ(sample 形式のとき。既定はカテゴリーごとに1行)")
     e.add_argument("--gbiz-csv", metavar="CSV", help="gbiz-export で作った1社1行のCSV(S3の gbiz/gbiz_companies_latest.csv)から、法人情報の列を足す")
     e.add_argument("--gbiz", action="store_true", help="gbiz-enrich で DB に保存した法人情報(法人番号・従業員数・企業ホームページ・業種)の列を足す")
     e.add_argument("--caa", metavar="CSV", action="append", help="caa-fetch / gov-fetch で作った処分の一覧CSV(複数指定できる)。指定すると、会社名が一致した店舗に「処分歴」「処分歴の根拠法令」列を足す")

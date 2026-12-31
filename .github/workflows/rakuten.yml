@@ -27,6 +27,10 @@ on:
         description: "入口ジャンルを見直して、下位ジャンルを足し直す(max_genres を増やした最初の1回だけ)"
         type: boolean
         default: false
+      relabel:
+        description: "全ジャンルのページを見直して、店舗にジャンル(CSVの「カテゴリー」列)を付ける(最初の1回だけ true。始めたあとは、連続実行が終わるまで自動で続きから進む)"
+        type: boolean
+        default: false
       limit:
         description: "新店舗の情報取得: 今回取得する最大店舗数"
         type: string
@@ -68,6 +72,7 @@ jobs:
       COLLECT_MINUTES: ${{ inputs.collect_minutes || '120' }}
       MAX_GENRES: ${{ (inputs.max_genres == '3000' && '20000') || inputs.max_genres || '20000' }} # 3000は以前の既定値。連続実行で引き継がれた分を読み替える
       REEXPAND: ${{ inputs.reexpand }}
+      RELABEL: ${{ inputs.relabel }}
       LIMIT: ${{ inputs.limit || '5000' }}
       REFRESH_LIMIT: ${{ inputs.refresh_limit || '3000' }}
       REFRESH_DAYS: ${{ inputs.refresh_days || '30' }}
@@ -108,7 +113,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 130
         run: |
-          shoplist --db rakuten.db rakuten-discover --genre-index ${REEXPAND:+$([ "$REEXPAND" = true ] && echo --reexpand)} --max-minutes "$COLLECT_MINUTES" --max-genres "$MAX_GENRES" --recrawl-days "$RECRAWL_DAYS" --done-file discover.done
+          shoplist --db rakuten.db rakuten-discover --genre-index ${REEXPAND:+$([ "$REEXPAND" = true ] && echo --reexpand)} ${RELABEL:+$([ "$RELABEL" = true ] && echo --relabel)} --max-minutes "$COLLECT_MINUTES" --max-genres "$MAX_GENRES" --recrawl-days "$RECRAWL_DAYS" --done-file discover.done
 
       # ② 新店舗の情報取得(3秒おき)。INTで打ち切っても取得済み分は保存済みで、次回は続きから
       - name: "② Fetch info of new shops"
@@ -128,7 +133,7 @@ jobs:
         if: always() && hashFiles('rakuten.db') != ''
         run: |
           mkdir -p out
-          shoplist --db rakuten.db export --site rakuten --out rakuten.csv
+          shoplist --db rakuten.db export --site rakuten --join-categories --out rakuten.csv
           shoplist --db rakuten.db export --site rakuten --format full --include-closed --out rakuten_full.csv
           shoplist --db rakuten.db changes --since-days 3650 --out rakuten_changes.csv
           scripts/crypt.sh enc rakuten.db out/rakuten.db.enc
