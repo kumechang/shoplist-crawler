@@ -186,7 +186,7 @@ jobs:
         run: |
           prefix="${S3_PREFIX:-shops}"; prefix="${prefix%/}"
           day=$(date -u +%Y%m%d)
-          scripts/flag_csv.sh rakuten rakuten.db rakuten.csv
+          scripts/flag_csv.sh rakuten rakuten.db rakuten.csv --join-categories  # 1店舗1行のまま(カテゴリーは「 | 」でつなぐ)
           for name in "rakuten_${day}.csv" "rakuten_latest.csv"; do
             aws s3 cp rakuten.csv "s3://${S3_BUCKET}/${prefix}/rakuten/${name}" \
               --sse AES256 --content-type "text/csv; charset=utf-8" --only-show-errors
