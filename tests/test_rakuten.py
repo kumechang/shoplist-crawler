@@ -1,4 +1,5 @@
 import csv
+import json
 
 import pytest
 
@@ -104,7 +105,7 @@ def test_discover_expands_only_from_seeds_and_resumes(tmp_path, monkeypatch):
         calls.append(genre)
         return {"100939": (["a", "b"], ["900001", "100944"]), "900001": (["c"], ["900002"])}.get(genre, (["z"], []))
 
-    monkeypatch.setattr(rakuten, "genre_page", genre_page)
+    monkeypatch.setattr(rakuten, "genre_page_full", lambda session, genre: (*genre_page(session, genre), ""))
     done = tmp_path / "rakuten.done"
     assert cli.main(["--db", dbp, "rakuten-discover", "--delay", "0", "--done-file", str(done)]) == 0
     conn = db.connect(dbp)
@@ -124,7 +125,7 @@ def test_discover_stops_on_block(tmp_path, monkeypatch):
     def genre_page(session, genre):
         raise rakuten.DiscoverError("HTTP 403", 403)
 
-    monkeypatch.setattr(rakuten, "genre_page", genre_page)
+    monkeypatch.setattr(rakuten, "genre_page_full", lambda session, genre: (*genre_page(session, genre), ""))
     assert cli.main(["--db", dbp, "rakuten-discover", "--delay", "0"]) == 3
 
 
@@ -144,7 +145,7 @@ def test_export_skips_excluded(tmp_path, monkeypatch):
 def test_discover_genre_index_seeds_and_reexpand(tmp_path, monkeypatch):
     dbp = str(tmp_path / "t.db")
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
-    monkeypatch.setattr(rakuten, "genre_index", lambda session: ["700001", "700002", "100939"])
+    monkeypatch.setattr(rakuten, "genre_index_full", lambda session: (["700001", "700002", "100939"], {}))
     pages = {"700001": (["a"], ["800001", "800002"])}
     calls = []
 
@@ -152,7 +153,7 @@ def test_discover_genre_index_seeds_and_reexpand(tmp_path, monkeypatch):
         calls.append(genre)
         return pages.get(genre, ([], []))
 
-    monkeypatch.setattr(rakuten, "genre_page", genre_page)
+    monkeypatch.setattr(rakuten, "genre_page_full", lambda session, genre: (*genre_page(session, genre), ""))
     args = ["--db", dbp, "rakuten-discover", "--delay", "0", "--genre-index", "--max-genres", "12"]
     assert cli.main(args) == 0
     assert {"700001", "700002", "800001", "800002"} <= set(calls) and calls.count("100939") == 1
@@ -165,7 +166,7 @@ def test_discover_genre_index_seeds_and_reexpand(tmp_path, monkeypatch):
 def fake_genres(monkeypatch, calls, subs=40, rich=6):
     """入口 700000 に下位ジャンル subs 個。最初の rich 個だけ新規店舗が5件、あとは0件。"""
     monkeypatch.setattr(cli.time, "sleep", lambda s: None)
-    monkeypatch.setattr(rakuten, "genre_index", lambda session: ["700000"])
+    monkeypatch.setattr(rakuten, "genre_index_full", lambda session: (["700000"], {}))
 
     def genre_page(session, genre):
         calls.append(genre)
@@ -176,7 +177,7 @@ def fake_genres(monkeypatch, calls, subs=40, rich=6):
         i = int(genre) - 900000
         return ([f"s{i}-{k}" for k in range(5 if i < rich else 0)], [])
 
-    monkeypatch.setattr(rakuten, "genre_page", genre_page)
+    monkeypatch.setattr(rakuten, "genre_page_full", lambda session, genre: (*genre_page(session, genre), ""))
 
 
 def subs_seen(calls):
@@ -296,3 +297,58 @@ def test_contact_stats_counts_only(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "CSVの対象 4 店舗 / メールあり 2 件 (50.0%)" in out
     assert "フォームあり 2 件 (66.7%)" in out and "どちらもなし 1 件" in out and "example" not in out
+
+
+INDEX_HTML = """
+<div class="gtc-genreUnit"><a href="https://www.rakuten.co.jp/category/100371/" class="gtc-genreUnit__link">
+<div class="gtc-genreUnit__thumbnail"><img alt="レディースファッション"></div>
+<div class="gtc-genreUnit__title">レディースファッション</div></a>
+<ul><li><a href="https://www.rakuten.co.jp/category/555086/" class="gtc-genreUnit__itemLink">トップス</a></li>
+<li><a href="https://www.rakuten.co.jp/category/101801/" class="gtc-genreUnit__itemLink">その他</a></li></ul></div>
+<div class="gtc-genreUnit"><a href="https://www.rakuten.co.jp/category/551177/" class="gtc-genreUnit__link">
+<div class="gtc-genreUnit__title">メンズ&amp;ファッション</div></a>
+<ul><li><a href="https://www.rakuten.co.jp/category/110765/" class="gtc-genreUnit__itemLink">トップス</a></li></ul></div>
+"""
+
+
+def test_parse_genre_tree_and_page_title():
+    assert rakuten.parse_genre_tree(INDEX_HTML) == {
+        "100371": "レディースファッション", "555086": "レディースファッション/トップス", "101801": "レディースファッション/その他",
+        "551177": "メンズ&ファッション", "110765": "メンズ&ファッション/トップス",
+    }
+    assert rakuten.parse_page_title("<title>【楽天市場】スキンケア（美容・コスメ・香水）の通販</title>") == "スキンケア（美容・コスメ・香水）"
+    assert rakuten.parse_page_title("<title>ほかのページ</title>") == ""
+
+
+def test_discover_labels_shops_with_genre_and_relabel_ignores_stop_rule(tmp_path, monkeypatch):
+    dbp = str(tmp_path / "r.db")
+    pages = {"100371": (["shopa", "shopb"], ["900001"]), "555086": (["shopa"], []), "900001": (["shopc"], [])}
+    monkeypatch.setattr(rakuten, "genre_index_full", lambda session: (["100371", "555086"], {"100371": "レディース", "555086": "レディース/トップス"}))
+    monkeypatch.setattr(rakuten, "genre_page_full", lambda session, genre: (*pages.get(genre, ([], [])), ""))
+    args = ["--db", dbp, "rakuten-discover", "--delay", "0", "--genre-index", "--min-new", "0"]
+    assert cli.main(args) == 0
+    conn = db.connect(dbp)
+    cats = {}
+    for sid, cat in conn.execute("SELECT seller_id, category FROM seller_categories"):
+        cats.setdefault(sid, set()).add(cat)
+    assert cats == {"shopa": {"レディース", "レディース/トップス"}, "shopb": {"レディース"}, "shopc": {"レディース"}}
+    assert db.get_genre_label(conn, "900001") == "レディース"  # 一覧に無い下位ジャンルは、親と同じ名前
+    # 付け直し: 前に「止めた」記録があっても、すべてのジャンルをもう一度見て、終われば done になる
+    db.set_meta(conn, "rakuten_discover_stopped", f"{db.now_iso()}|200|2")
+    conn.execute("DELETE FROM seller_categories")
+    conn.commit()
+    assert cli.main(args + ["--relabel"]) == 0
+    assert db.get_meta(conn, "rakuten_relabel") == "done"
+    assert conn.execute("SELECT COUNT(*) FROM seller_categories").fetchone()[0] == 4
+
+
+def test_export_join_categories_keeps_one_row_per_shop(tmp_path):
+    conn = db.connect(str(tmp_path / "e.db"))
+    sid = "shopa"
+    raw = {"businessKind": "株式会社テスト", "companyAddress": "東京都千代田区1-1", "companyPost": "100-0001", "name": "テスト店"}
+    conn.execute("INSERT INTO sellers(seller_id, discovered_at, status, raw_json) VALUES (?,?,?,?)", (sid, db.now_iso(), "ok", json.dumps(raw)))
+    db.add_seller_categories(conn, [(sid, "A/B"), (sid, "C")])
+    conn.commit()
+    plain = list(db.iter_sample_rows(conn, False, rakuten.to_sample_row))
+    joined = list(db.iter_sample_rows(conn, False, rakuten.to_sample_row, join_categories=True))
+    assert len(plain) == 2 and len(joined) == 1 and joined[0]["カテゴリー"] == "A/B | C"

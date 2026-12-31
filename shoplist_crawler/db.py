@@ -89,6 +89,12 @@ CREATE TABLE IF NOT EXISTS seller_categories (
     PRIMARY KEY (seller_id, category)
 );
 
+-- 楽天のジャンルID → ジャンルの名前(「第1階層/第2階層」。第3階層以下は、見つけた親のジャンルと同じ名前)
+CREATE TABLE IF NOT EXISTS genre_labels (
+    genre_id TEXT PRIMARY KEY,
+    label    TEXT NOT NULL
+);
+
 -- カテゴリー検索の進捗。1ユニット = カテゴリー×価格帯(例 "2495:all", "2495:500-999")。
 -- state: done=全件取得済み / split=件数が多いので価格帯に分割済み(子の進捗を見る)
 CREATE TABLE IF NOT EXISTS crawl_units (
@@ -106,6 +112,18 @@ def now_iso() -> str:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def set_genre_labels(conn: sqlite3.Connection, labels: dict[str, str], overwrite: bool = False) -> None:
+    """ジャンルIDの名前を保存する。overwrite=False なら、すでにあるものは変えない。"""
+    verb = "INSERT OR REPLACE" if overwrite else "INSERT OR IGNORE"
+    conn.executemany(f"{verb} INTO genre_labels(genre_id, label) VALUES (?,?)", list(labels.items()))
+    conn.commit()
+
+
+def get_genre_label(conn: sqlite3.Connection, genre_id: str) -> str | None:
+    row = conn.execute("SELECT label FROM genre_labels WHERE genre_id=?", (genre_id,)).fetchone()
+    return row[0] if row else None
 
 
 def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
@@ -404,8 +422,10 @@ def iter_rows(conn: sqlite3.Connection, include_closed: bool = False) -> Iterato
         yield row
 
 
-def iter_sample_rows(conn: sqlite3.Connection, include_closed: bool = False, row_builder=None) -> Iterator[dict]:
-    """サンプルCSVと同じ列。店舗×カテゴリーごとに1行(カテゴリー不明の店舗は空欄で1行)。"""
+def iter_sample_rows(conn: sqlite3.Connection, include_closed: bool = False, row_builder=None,
+                     join_categories: bool = False) -> Iterator[dict]:
+    """サンプルCSVと同じ列。店舗×カテゴリーごとに1行(カテゴリー不明の店舗は空欄で1行)。
+    join_categories=True なら、店舗ごとに1行で、カテゴリーを「 | 」でつなぐ。"""
     cats: dict[str, list[str]] = {}
     for sid, cat in conn.execute("SELECT seller_id, category FROM seller_categories ORDER BY seller_id, category"):
         cats.setdefault(sid, []).append(cat)
@@ -415,15 +435,18 @@ def iter_sample_rows(conn: sqlite3.Connection, include_closed: bool = False, row
         base = (row_builder or to_sample_row)(sid, json.loads(raw))
         if base is None:  # 除外対象(例: 楽天の海外事業者)
             continue
+        if join_categories:
+            yield {**base, "カテゴリー": " | ".join(cats.get(sid) or [])}
+            continue
         for cat in cats.get(sid) or [""]:
             yield {**base, "カテゴリー": cat}
 
 
 def export_csv(conn: sqlite3.Connection, path: str, fmt: str = "sample", include_closed: bool = False, row_builder=None,
-               decorate=None, extra_fields=()) -> int:
+               decorate=None, extra_fields=(), join_categories: bool = False) -> int:
     """decorate: sample形式の行のイテラブルを受け取って列を足した行を返す関数 / extra_fields: 足した列名(末尾に追加)。"""
     if fmt == "sample":
-        fields, rows = list(SAMPLE_HEADERS) + list(extra_fields), iter_sample_rows(conn, include_closed, row_builder)
+        fields, rows = list(SAMPLE_HEADERS) + list(extra_fields), iter_sample_rows(conn, include_closed, row_builder, join_categories)
         if decorate:
             rows = decorate(rows)
     else:
